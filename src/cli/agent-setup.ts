@@ -1,7 +1,8 @@
 // Sets up coding agents (Claude Code, OpenCode) to call agent-diff around every edit, for all
-// projects or for one project. The hooks and the plugin come from the examples folder, so the
-// files people copy by hand and the files this writes are the same.
+// projects. The hooks and the plugin come from the examples folder, so the files people copy by
+// hand and the files this writes are the same.
 import { spawnSync } from "node:child_process";
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,7 +10,11 @@ import * as readline from "node:readline";
 import { getBackupsFolder, makePrivateFolder } from "../shared/common";
 
 export type AgentName = "claude" | "opencode";
-export type Scope = "global" | "project";
+/**
+ * Where hooks live. Setup writes only "global" (all projects). Older versions could also set up
+ * one project, so uninstall still cleans "project" files in the current folder.
+ */
+type Place = "global" | "project";
 
 interface Agent {
   name: AgentName;
@@ -61,9 +66,9 @@ export function isAgentInstalled(agent: Agent): boolean {
 
 // ---------- Claude Code ----------
 
-function getClaudeSettingsFile(scope: Scope, projectFolder: string): string {
-  // For one project we use the personal settings file, which is not shared with teammates.
-  return scope === "global"
+function getClaudeSettingsFile(place: Place, projectFolder: string): string {
+  // For one project, older versions used the personal settings file, not shared with teammates.
+  return place === "global"
     ? path.join(getClaudeFolder(), "settings.json")
     : path.join(projectFolder, ".claude", "settings.local.json");
 }
@@ -121,12 +126,21 @@ function backUp(file: string, label: string): string | null {
   return copy;
 }
 
-/** Writes through a temporary file, so a crash never leaves half a settings file. */
+/**
+ * Writes through a temporary file, so a crash never leaves half a settings file. The temporary
+ * file has a random name and must not exist yet ("wx"), so a file or link already there is never
+ * written through.
+ */
 function writeFileSafely(file: string, text: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temporaryFile = `${file}.agent-diff-${process.pid}.tmp`;
-  fs.writeFileSync(temporaryFile, text);
-  fs.renameSync(temporaryFile, file);
+  const temporaryFile = `${file}.agent-diff-${crypto.randomBytes(6).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(temporaryFile, text, { flag: "wx" });
+    fs.renameSync(temporaryFile, file);
+  } catch (error) {
+    fs.rmSync(temporaryFile, { force: true });
+    throw error;
+  }
 }
 
 function writeJsonIfChanged(file: string, before: string | null, settings: any, label: string): string[] {
@@ -137,8 +151,8 @@ function writeJsonIfChanged(file: string, before: string | null, settings: any, 
   return backup ? [`  (the old file is saved at ${backup})`] : [];
 }
 
-function addClaudeHooks(scope: Scope, projectFolder: string): string[] {
-  const file = getClaudeSettingsFile(scope, projectFolder);
+function addClaudeHooks(): string[] {
+  const file = getClaudeSettingsFile("global", "");
   const read = readJsonObject(file);
   if ("problem" in read) {
     return [
@@ -153,35 +167,33 @@ function addClaudeHooks(scope: Scope, projectFolder: string): string[] {
   for (const [event, groups] of Object.entries(readClaudeExampleHooks())) {
     settings.hooks[event] = [...(Array.isArray(settings.hooks[event]) ? settings.hooks[event] : []), ...groups];
   }
-  const backupLines = writeJsonIfChanged(file, before, settings, `claude-${scope}-settings`);
-  const lines = backupLines.length === 0 && before !== null && hadOurHooks
+  const backupLines = writeJsonIfChanged(file, before, settings, "claude-global-settings");
+  return backupLines.length === 0 && before !== null && hadOurHooks
     ? [`Claude Code: hooks already set up in ${file}.`]
     : [`Claude Code: hooks ${hadOurHooks ? "updated" : "added"} in ${file}.`, ...backupLines];
-  if (scope === "project") lines.push(...keepOutOfGit(projectFolder, ".claude/settings.local.json"));
-  return lines;
 }
 
-function removeClaudeHooksFromFile(file: string, scope: Scope): string[] {
+function removeClaudeHooksFromFile(file: string, place: Place): string[] {
   const read = readJsonObject(file);
   if ("problem" in read || !removeClaudeHooks(read.value)) return [];
   const before = fs.readFileSync(file, "utf8");
-  const backupLines = writeJsonIfChanged(file, before, read.value, `claude-${scope}-settings`);
+  const backupLines = writeJsonIfChanged(file, before, read.value, `claude-${place}-settings`);
   return [`Claude Code: hooks removed from ${file}.`, ...backupLines];
 }
 
 // ---------- OpenCode ----------
 
 /** OpenCode loads every plugin file in this folder. */
-function getOpenCodePluginFile(scope: Scope, projectFolder: string): string {
-  const folder = scope === "global" ? getOpenCodeFolder() : path.join(projectFolder, ".opencode");
+function getOpenCodePluginFile(place: Place, projectFolder: string): string {
+  const folder = place === "global" ? getOpenCodeFolder() : path.join(projectFolder, ".opencode");
   return path.join(folder, "plugins", OPENCODE_PLUGIN_NAME);
 }
 
 /** Our plugin says so in its first line. A file of the same name without it is someone else's. */
 const isOurPlugin = (text: string) => text.split("\n", 1)[0].includes("agent-diff");
 
-function addOpenCodePlugin(scope: Scope, projectFolder: string): string[] {
-  const file = getOpenCodePluginFile(scope, projectFolder);
+function addOpenCodePlugin(): string[] {
+  const file = getOpenCodePluginFile("global", "");
   const plugin = fs.readFileSync(path.join(getExamplesFolder(), "opencode", OPENCODE_PLUGIN_NAME), "utf8");
   const lines: string[] = [];
   if (fs.existsSync(file)) {
@@ -196,12 +208,11 @@ function addOpenCodePlugin(scope: Scope, projectFolder: string): string[] {
     writeFileSafely(file, plugin);
     lines.push(`OpenCode: plugin added in ${file}.`);
   }
-  if (scope === "project") lines.push(...keepOutOfGit(projectFolder, `.opencode/plugins/${OPENCODE_PLUGIN_NAME}`));
   return lines;
 }
 
-function removeOpenCodePlugin(scope: Scope, projectFolder: string): string[] {
-  const file = getOpenCodePluginFile(scope, projectFolder);
+function removeOpenCodePlugin(place: Place, projectFolder: string): string[] {
+  const file = getOpenCodePluginFile(place, projectFolder);
   if (!fs.existsSync(file) || !isOurPlugin(fs.readFileSync(file, "utf8"))) return [];
   fs.rmSync(file);
   return [`OpenCode: plugin removed from ${file}.`];
@@ -209,28 +220,11 @@ function removeOpenCodePlugin(scope: Scope, projectFolder: string): string[] {
 
 // ---------- Both ----------
 
-/**
- * Files we add to one project are personal. When git doesn't ignore them already, list them in
- * .git/info/exclude, which ignores them on this computer only, without changing .gitignore.
- */
-function keepOutOfGit(projectFolder: string, relativePath: string): string[] {
-  const git = (args: string[]) => spawnSync("git", ["-C", projectFolder, ...args], { encoding: "utf8", windowsHide: true });
-  const check = git(["check-ignore", "-q", relativePath]);
-  if (check.status !== 1) return []; // 0: already ignored. Anything else: not a git repo.
-  const excludePath = git(["rev-parse", "--git-path", "info/exclude"]);
-  if (excludePath.status !== 0) return [];
-  const excludeFile = path.resolve(projectFolder, excludePath.stdout.trim());
-  const current = fs.existsSync(excludeFile) ? fs.readFileSync(excludeFile, "utf8") : "";
-  const separator = current === "" || current.endsWith("\n") ? "" : "\n";
-  fs.mkdirSync(path.dirname(excludeFile), { recursive: true });
-  fs.appendFileSync(excludeFile, `${separator}/${relativePath}\n`);
-  return [`  (git ignores it in this project only on this computer, through ${excludeFile})`];
-}
-
-export function setUpAgents(agents: AgentName[], scope: Scope, projectFolder: string): string[] {
+/** Sets up the given agents for all projects. */
+export function setUpAgents(agents: AgentName[]): string[] {
   const lines: string[] = [];
   for (const agent of AGENTS.filter((candidate) => agents.includes(candidate.name))) {
-    const agentLines = agent.name === "claude" ? addClaudeHooks(scope, projectFolder) : addOpenCodePlugin(scope, projectFolder);
+    const agentLines = agent.name === "claude" ? addClaudeHooks() : addOpenCodePlugin();
     lines.push(...agentLines);
     // "left ... alone" means nothing was set up, so there is nothing to restart for.
     if (!agentLines[0].includes(" left ")) lines.push(`  ${agent.restartNote}`);
@@ -244,7 +238,7 @@ export function setUpAgents(agents: AgentName[], scope: Scope, projectFolder: st
   return lines;
 }
 
-/** Removes our hooks and plugin for all projects and for the given project. */
+/** Removes our hooks and plugin for all projects, and any that older versions put in the given project. */
 export function removeAgentSetup(projectFolder: string): string[] {
   const lines = [
     ...removeClaudeHooksFromFile(getClaudeSettingsFile("global", projectFolder), "global"),
@@ -270,8 +264,8 @@ export function parseAgentNames(text: string): AgentName[] {
   return names as AgentName[];
 }
 
-/** Asks which agents to set up and where. Returns null when the user skips it. */
-export async function askAboutAgents(projectFolder: string, knownScope?: Scope): Promise<{ agents: AgentName[]; scope: Scope } | null> {
+/** Asks which agents to set up. Returns null when the user skips it. */
+export async function askAboutAgents(): Promise<AgentName[] | null> {
   const prompt = readline.createInterface({ input: process.stdin });
   // Read lines through one buffered reader, so answers typed (or pasted) ahead are not lost.
   const lines = prompt[Symbol.asyncIterator]();
@@ -297,20 +291,8 @@ export async function askAboutAgents(projectFolder: string, knownScope?: Scope):
         console.log(`Please type numbers from 1 to ${AGENTS.length}.`);
       }
     }
-    if (knownScope) return { agents, scope: knownScope };
-    console.log("\nFor all projects, or only this one?");
-    console.log("  1. All projects (default)");
-    console.log(`  2. Only this project: ${projectFolder}`);
-    let scope: Scope | null = null;
-    while (scope === null) {
-      const answer = await ask("Number, or Enter for 1: ");
-      if (answer === null) return null;
-      if (answer === "" || answer === "1") scope = "global";
-      else if (answer === "2") scope = "project";
-      else console.log("Please type 1 or 2.");
-    }
     console.log("");
-    return { agents, scope };
+    return agents;
   } finally {
     prompt.close();
   }

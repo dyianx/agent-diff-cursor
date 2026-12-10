@@ -1,7 +1,7 @@
 // agent-diff plugin for OpenCode: show OpenCode's file edits as Cursor inline diffs (Keep / Undo).
 //
-// "agent-diff setup" puts this file in ~/.config/opencode/plugins/ (all projects) or in
-// .opencode/plugins/ (one project). It needs the agent-diff command on the PATH (see the README).
+// "agent-diff setup" puts this file in ~/.config/opencode/plugins/ (all projects).
+// It needs the agent-diff command on the PATH (see the README).
 //
 // Checked against OpenCode 2.4.1: a plugin is a default export with an id and a setup function,
 // edit and write take `path`, patch takes `patchText`, and the shell tool takes `command` and

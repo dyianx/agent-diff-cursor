@@ -2,7 +2,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DiffInfo, PATCH_VERSION, ShowResult, WindowStatus, getWindowsFolder, toComparablePath } from "../shared/common";
-import { Scope, askAboutAgents, parseAgentNames, removeAgentSetup, setUpAgents } from "./agent-setup";
+import { AgentName, askAboutAgents, parseAgentNames, removeAgentSetup, setUpAgents } from "./agent-setup";
 import { describeReviews, endCompares, removeLeftoverReviews, startCompare } from "./compare";
 import { findFilesChangedByCommand, rememberFilesBeforeCommand } from "./git-changes";
 import { findCursorApp, findCursorWarnings, installExtension, installPatch, readPatchState, uninstallExtension, uninstallPatch } from "./patcher";
@@ -18,7 +18,6 @@ interface Options {
   useGit: boolean;
   skipExtension: boolean;
   agents?: string;
-  scope?: Scope;
   source?: string;
   destination?: string;
   end: boolean;
@@ -57,11 +56,6 @@ function parseArguments(args: string[]): Options {
       if (args[i + 1] !== undefined && !args[i + 1].startsWith("-")) options.worktreeName = args[++i];
     }
     else if (arg === "--merged") options.merged = true;
-    else if (arg === "--scope") {
-      const scope = takeValue();
-      if (scope !== "global" && scope !== "project") throw new UsageError("--scope must be global or project.");
-      options.scope = scope;
-    }
     else if (arg.startsWith("--")) throw new UsageError(`Unknown option ${arg}.`);
     else options.files.push(toFullPath(arg));
   }
@@ -285,30 +279,27 @@ async function printStatus(options: Options): Promise<void> {
   if (reviews.length > 0) console.log(["Branch reviews:", ...reviews].join("\n"));
 }
 
-/** Sets up the agents' hooks: from --agents and --scope, or by asking. */
+/** Sets up the agents' hooks for all projects: from --agents, or by asking. */
 async function setUpAgentsFromOptions(options: Options): Promise<void> {
-  const projectFolder = process.cwd();
-  let choice: { agents: string[]; scope: Scope } | null;
+  let agents: AgentName[] | null;
   if (options.agents !== undefined) {
-    let agents;
     try {
       agents = parseAgentNames(options.agents);
     } catch (error) {
       throw new UsageError(errorMessage(error));
     }
-    choice = { agents, scope: options.scope ?? "global" };
   } else if (process.stdin.isTTY && process.stdout.isTTY) {
-    choice = await askAboutAgents(projectFolder, options.scope);
+    agents = await askAboutAgents();
   } else {
     // Run by a script or an agent: nobody can answer, so only say how.
-    console.log('\nTo make your agents use it, run: agent-diff setup --agents claude,opencode [--scope project]');
+    console.log('\nTo make your agents use it, run: agent-diff setup --agents claude,opencode');
     return;
   }
-  if (!choice || choice.agents.length === 0) {
+  if (!agents || agents.length === 0) {
     console.log('No agents set up. Run "agent-diff setup" to do it later.');
     return;
   }
-  for (const line of setUpAgents(choice.agents as any, choice.scope, projectFolder)) console.log(line);
+  for (const line of setUpAgents(agents)) console.log(line);
 }
 
 function printNextSteps(): void {

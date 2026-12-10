@@ -157,9 +157,9 @@ const COMMANDS: CommandHelp[] = [
     group: "Setup",
     listed: [{ usage: "install", summary: "Patch Cursor, install the extension, set up your agents." }],
     title: "patch Cursor, install the extension, and set up your agents.",
-    usage: ["agent-diff install [--cursor <folder>] [--extensions-dir <folder>] [--skip-extension] [--agents <list>] [--scope global|project]"],
+    usage: ["agent-diff install [--cursor <folder>] [--extensions-dir <folder>] [--skip-extension] [--agents <list>]"],
     about: [
-      "Close Cursor completely first. Then it asks which agents should show their edits in Cursor, and whether for all projects or only the current folder (unless --agents answers that). Start Cursor again and run \"agent-diff status\" to check it worked.",
+      "Close Cursor completely first. Then it asks which agents should show their edits in Cursor, for all projects (unless --agents answers that). Start Cursor again and run \"agent-diff status\" to check it worked.",
       "Every Cursor update removes the patch. Cursor then offers a \"Re-apply Patch\" button; or close Cursor and run install again.",
     ],
     options: [
@@ -167,12 +167,10 @@ const COMMANDS: CommandHelp[] = [
       ["--extensions-dir <folder>", "Cursor's extensions folder, when it uses another one."],
       ["--skip-extension", "Only patch Cursor; don't install the extension."],
       ["--agents <list>", "claude, opencode or none, joined by commas."],
-      ["--scope global|project", "global: for all projects (default). project: only the current folder."],
     ],
     examples: [
       ["agent-diff install"],
       ["agent-diff install --agents claude,opencode"],
-      ["agent-diff install --agents claude --scope project"],
       ["agent-diff install --cursor <folder>"],
     ],
   },
@@ -181,15 +179,14 @@ const COMMANDS: CommandHelp[] = [
     group: "Setup",
     listed: [{ usage: "setup", summary: "Set up your agents only. Cursor can stay open." }],
     title: "set up your agents to show their edits in Cursor.",
-    usage: ["agent-diff setup [--agents <list>] [--scope global|project]"],
+    usage: ["agent-diff setup [--agents <list>]"],
     about: [
-      "Adds the hooks that run \"snapshot\" and \"show\" around each edit. Use it to change your choice later, or to set up another project. Cursor can stay open. Without --agents it asks.",
+      "Adds the hooks that run \"snapshot\" and \"show\" around each edit, for all projects. Use it to change your choice later. Cursor can stay open. Without --agents it asks.",
     ],
     options: [
       ["--agents <list>", "claude, opencode or none, joined by commas."],
-      ["--scope global|project", "global: for all projects (default). project: only the current folder."],
     ],
-    examples: [["agent-diff setup"], ["agent-diff setup --agents claude"], ["agent-diff setup --agents opencode --scope project"]],
+    examples: [["agent-diff setup"], ["agent-diff setup --agents claude"]],
   },
   {
     name: "uninstall",
@@ -198,7 +195,7 @@ const COMMANDS: CommandHelp[] = [
     title: "remove the patch, the extension and the agents' hooks.",
     usage: ["agent-diff uninstall [--cursor <folder>] [--extensions-dir <folder>] [--skip-extension]"],
     about: [
-      "Close Cursor first. It removes the agents' hooks for all projects and for the current folder. It also deletes --worktree review copies whose window is closed, unless you changed files in them. A review that switched your checkout stays: end it first with \"agent-diff compare --end\".",
+      "Close Cursor first. It removes the agents' hooks for all projects, and any that older versions put in the current folder. It also deletes --worktree review copies whose window is closed, unless you changed files in them. A review that switched your checkout stays: end it first with \"agent-diff compare --end\".",
     ],
     options: [CURSOR, ["--extensions-dir <folder>", "Cursor's extensions folder, when it uses another one."], ["--skip-extension", "Leave the extension installed."]],
     examples: [["agent-diff uninstall"], ["agent-diff uninstall --cursor <folder>"]],

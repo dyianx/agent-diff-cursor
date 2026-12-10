@@ -66,23 +66,18 @@ Options:
 
 ## Configure
 
-`install` asks two questions:
+`install` asks which agents should show their edits in Cursor: Claude Code, OpenCode, both, or
+none. They are set up for all projects.
 
-- Which agents should show their edits in Cursor: Claude Code, OpenCode, both, or none.
-- For all projects, or only the current folder.
+To answer without the question, pass `--agents claude,opencode` (or `none`).
 
-To answer without questions, pass `--agents claude,opencode` (or `none`) and `--scope global` or
-`--scope project`.
-
-To change it later, or to set up another project, run `agent-diff setup` in that folder. It asks
-the same questions, and Cursor can stay open.
+To change it later, run `agent-diff setup`. It asks the same question, and Cursor can stay open.
 
 This is what `setup` adds, if you'd rather do it by hand:
 
 - **Claude Code:** the hooks from
   [examples/claude-code/settings.json](examples/claude-code/settings.json), in
-  `~/.claude/settings.json` for all projects, or in `.claude/settings.local.json` for one project
-  (your personal settings, not shared with your team). Other hooks in the file stay as they are.
+  `~/.claude/settings.json`. Other hooks in the file stay as they are.
 
   ```json
   {
@@ -105,7 +100,7 @@ This is what `setup` adds, if you'd rather do it by hand:
   ```
 
 - **OpenCode:** the plugin [examples/opencode/agent-diff.ts](examples/opencode/agent-diff.ts),
-  in `~/.config/opencode/plugins/` for all projects, or in `.opencode/plugins/` for one project.
+  in `~/.config/opencode/plugins/`.
   It covers edits and shell commands, and was checked against OpenCode 2.4.1.
 - **Any other agent:** have it run `agent-diff snapshot` on the files before an edit, and
   `agent-diff show` on the same files after it. See [Use](#use).
