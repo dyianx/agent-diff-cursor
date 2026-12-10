@@ -1,7 +1,7 @@
 // Command-line entry point. Agents call `snapshot` before an edit and `show` after it.
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { DiffInfo, PATCH_VERSION, ShowResult, WindowStatus, toComparablePath } from "../shared/common";
+import { DiffInfo, PATCH_VERSION, ShowResult, WindowStatus, getWindowsFolder, toComparablePath } from "../shared/common";
 import { Scope, askAboutAgents, parseAgentNames, removeAgentSetup, setUpAgents } from "./agent-setup";
 import { findFilesChangedByCommand, rememberFilesBeforeCommand } from "./git-changes";
 import { findCursorApp, installExtension, installPatch, readPatchState, uninstallExtension, uninstallPatch } from "./patcher";
@@ -146,7 +146,7 @@ async function isEarlierChangeStillPending(file: string, windows: ReturnType<typ
   const window = findWindowForFile(file, windows);
   if (!window) return true;
   try {
-    const diffs = await callWindow<DiffInfo[]>(window, "POST", "/list");
+    const diffs = await callWindow<DiffInfo[]>(window, "list");
     return diffs.some((diff) => toComparablePath(diff.path) === toComparablePath(file));
   } catch {
     return true;
@@ -168,7 +168,7 @@ async function showChanges(files: string[], open: boolean): Promise<void> {
     }
     try {
       const original = snapshot.existed ? snapshot.content : null;
-      const result = await callWindow<ShowResult>(window, "POST", "/show", { path: file, original, open });
+      const result = await callWindow<ShowResult>(window, "show", { path: file, original, open });
       if (result.changed) {
         say(`shown in Cursor: ${file}`);
       } else {
@@ -212,7 +212,7 @@ async function clearDiffs(files: string[]): Promise<void> {
     let clearedCount = 0;
     for (const window of windows) {
       try {
-        clearedCount += (await callWindow<{ cleared: number }>(window, "POST", "/clear", {})).cleared;
+        clearedCount += (await callWindow<{ cleared: number }>(window, "clear")).cleared;
       } catch (error) {
         warn(`could not clear a Cursor window: ${errorMessage(error)}`);
       }
@@ -225,7 +225,7 @@ async function clearDiffs(files: string[]): Promise<void> {
     const window = findWindowForFile(file, windows);
     if (!window) continue;
     try {
-      await callWindow(window, "POST", "/clear", { path: file });
+      await callWindow(window, "clear", { path: file });
       say(`cleared: ${file}`);
     } catch (error) {
       warn(`could not clear ${file}: ${errorMessage(error)}`);
@@ -239,7 +239,7 @@ async function listDiffs(): Promise<void> {
   for (const window of windows) {
     console.log(`Window: ${window.folders.join(", ") || "(no folder)"}`);
     try {
-      const diffs = await callWindow<DiffInfo[]>(window, "POST", "/list");
+      const diffs = await callWindow<DiffInfo[]>(window, "list");
       if (diffs.length === 0) console.log("  no inline diffs");
       for (const diff of diffs) console.log(`  ${diff.isOurs ? "this tool" : "Cursor   "}  ${diff.path}`);
     } catch (error) {
@@ -264,7 +264,7 @@ async function printStatus(options: Options): Promise<void> {
   console.log(windows.length === 0 ? "No Cursor window with the extension is open." : "Open windows:");
   for (const window of windows) {
     try {
-      const status = await callWindow<WindowStatus>(window, "GET", "/status");
+      const status = await callWindow<WindowStatus>(window, "status");
       const patch = status.patchVersion === null ? "patch not loaded (restart Cursor after install)" : `patch version ${status.patchVersion}`;
       console.log(`  ${status.folders.join(", ") || "(no folder)"}: ${patch}`);
     } catch (error) {
@@ -359,6 +359,8 @@ async function main(): Promise<number> {
       for (const line of uninstallPatch(app)) console.log(line);
       if (!options.skipExtension) for (const line of uninstallExtension(app, options.extensionsFolder)) console.log(line);
       for (const line of removeAgentSetup(process.cwd())) console.log(line);
+      // Folders of open windows come back when Cursor starts with the extension again.
+      fs.rmSync(getWindowsFolder(), { recursive: true, force: true });
       return 0;
     }
     default:

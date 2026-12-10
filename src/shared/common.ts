@@ -42,48 +42,81 @@ export function makePrivateFolder(folder: string): void {
   if (process.platform !== "win32") fs.chmodSync(getDataFolder(), 0o700);
 }
 
-/** Header in which a window sends back its proof (see WindowInfo.proof). */
-export const PROOF_HEADER = "x-agent-diff-proof";
-
 /** Turn a path into a form that can be compared. Windows paths ignore case. */
 export function toComparablePath(filePath: string): string {
   const fullPath = path.resolve(filePath);
   return process.platform === "win32" ? fullPath.toLowerCase() : fullPath;
 }
 
-/** What each Cursor window writes to the windows folder, so the CLI can reach it. */
+// The CLI and each Cursor window talk through files in the private data folder:
+//   windows/<windowId>/window.json         written by the window, so the CLI can find it
+//   windows/<windowId>/requests/<id>.json  written by the CLI
+//   windows/<windowId>/responses/<id>.json written by the window
+// Only the user's own programs can open the data folder, the same trust the snapshots rely on.
+
+/** Bump when the request files or window.json change shape. */
+export const WINDOW_PROTOCOL = 2;
+/** How often a window rewrites window.json, and how old it may get before the CLI ignores it. */
+export const HEARTBEAT_EVERY_MS = 5_000;
+export const HEARTBEAT_LIMIT_MS = 15_000;
+
+export const getWindowFolder = (windowId: string) => path.join(getWindowsFolder(), windowId);
+export const getWindowFile = (windowId: string) => path.join(getWindowFolder(windowId), "window.json");
+export const getRequestsFolder = (windowId: string) => path.join(getWindowFolder(windowId), "requests");
+export const getResponsesFolder = (windowId: string) => path.join(getWindowFolder(windowId), "responses");
+
+/** Request and window IDs end up in file names, so only plain IDs are accepted. */
+export const isSafeId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(id);
+
+/**
+ * Write to `<file>.tmp`, then rename it. A rename in one folder is atomic, so a reader never
+ * sees half a file. Readers ignore `*.tmp` files.
+ */
+export function writeJsonFile(file: string, value: unknown): void {
+  const tempFile = `${file}.tmp`;
+  fs.writeFileSync(tempFile, JSON.stringify(value), { mode: 0o600 });
+  fs.renameSync(tempFile, file);
+}
+
+/** What each Cursor window writes to its window.json, so the CLI can reach it. */
 export interface WindowInfo {
-  port: number;
-  /** Secret the CLI must send back; stops web pages and other users from calling the window. */
-  token: string;
-  /**
-   * Secret the window sends back, only to callers with the token. A window file can outlive a
-   * crashed Cursor, and another program may later get its port. The proof shows the CLI it
-   * reached the real window before it sends any file text.
-   */
-  proof: string;
+  protocol: typeof WINDOW_PROTOCOL;
+  /** Random for each start of the extension. Not the pid: pids get reused. */
+  windowId: string;
+  /** The extension host's process. */
   pid: number;
   folders: string[];
   startedAt: number;
+  /** Rewritten every few seconds, so the CLI can tell a stuck or closed window. */
+  heartbeatAt: number;
+  /** Version of the code added to Cursor, or `null` when Cursor is not patched. */
+  patchVersion: number | null;
 }
 
-export interface ShowRequest {
-  path: string;
-  /** Text of the file before the agent edited it. `null` means the file did not exist. */
-  original: string | null;
-  /** Open the file in an editor tab without taking focus. */
+export type RequestType = "status" | "list" | "show" | "clear";
+
+export interface WindowRequest {
+  id: string;
+  type: RequestType;
+  createdAt: number;
+  /** After this the CLI has given up, so the window skips the request. */
+  expiresAt: number;
+  /** For "show" (required) and "clear" (only this file when given). */
+  path?: string;
+  /** For "show": text of the file before the agent edited it. `null` means the file did not exist. */
+  original?: string | null;
+  /** For "show": open the file in an editor tab without taking focus. */
   open?: boolean;
 }
+
+export type WindowResponse =
+  | { id: string; ok: true; result: unknown }
+  | { id: string; ok: false; error: string };
 
 export interface ShowResult {
   diffId: string | null;
   /** `false` when the file is back to its original text, so nothing is shown. */
   changed: boolean;
-}
-
-export interface ClearRequest {
-  /** Only clear this file. Clears every diff the tool made when missing. */
-  path?: string;
 }
 
 export interface DiffInfo {
