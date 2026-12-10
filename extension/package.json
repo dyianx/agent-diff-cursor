@@ -3,7 +3,7 @@
   "displayName": "Agent Diff",
   "description": "Lets the agent-diff command show any agent's edits, and branch reviews, as Cursor inline diffs.",
   "publisher": "local",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "license": "MIT",
   "engines": {
     "vscode": "^1.96.0"
