@@ -438,7 +438,10 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
 
   // Keep File and Undo File for the Agent Changes panel: the same service methods Cursor's own
   // buttons end in, so Undo saves the file (or deletes a file the agent created) as usual.
-  const isAgentDiff = (diffId: unknown) => typeof diffId === "string" && ourDiffs.has(diffId) && !reviewDiffs.has(diffId);
+  // Only a diff still on screen: a row read before a Keep, an Undo or a new edit may name an old one.
+  const isAgentDiff = (diffId: unknown) =>
+    typeof diffId === "string" && ourDiffs.has(diffId) && !reviewDiffs.has(diffId) &&
+    getService("inlineDiffs").diffInfos.some((diff: any) => diff.diffId === diffId);
   disposables.push(commandsRegistry.registerCommand("_agentDiff.keepFile", async (_accessor: any, diffId: string) => {
     if (!isAgentDiff(diffId)) return { done: false };
     await getService("inlineDiffs").acceptDiff(diffId);

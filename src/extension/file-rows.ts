@@ -44,7 +44,9 @@ export function firstChangedLine(before: string | null, document: vscode.TextDoc
   for (let line = 0; line <= lastLine; line++) {
     if (line >= beforeLines.length || document.lineAt(line).text !== beforeLines[line]) return line;
   }
-  return lastLine;
+  // Every line is the same: lines were removed at the end, or nothing changed but the name or the
+  // line endings (then the top of the file).
+  return beforeLines.length > document.lineCount ? lastLine : 0;
 }
 
 /** Puts the cursor at the start of a line and scrolls it into view. */

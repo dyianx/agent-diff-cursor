@@ -108,18 +108,40 @@ export class AgentChanges implements vscode.Disposable {
     };
   }
 
-  /** Opens a file at its first change. */
+  /**
+   * Opens a file at its first change. The text from before is read again: typing outside the hunks
+   * and kept hunks change it after the list was read.
+   */
   private async openFile(file: AgentFile): Promise<void> {
     const editor = await vscode.window.showTextDocument(vscode.Uri.file(file.path), { preview: false });
-    placeCursor(editor, firstChangedLine(file.isNewFile ? null : file.original, editor.document));
+    let latest: DiffOriginal | undefined;
+    try {
+      const originals = await this.callDiffCode<DiffOriginal[]>(PATCH_COMMANDS.originals);
+      if (Array.isArray(originals)) latest = originals.find((diff) => diff.diffId === file.diffId);
+    } catch {
+      // The list's copy is good enough to place the cursor.
+    }
+    const isNewFile = latest ? Boolean(latest.isNewFile) : file.isNewFile;
+    const original = latest ? latest.original : file.original;
+    placeCursor(editor, firstChangedLine(isNewFile ? null : original, editor.document));
   }
 
   /** Keep File or Undo File on each file, then read the list again. */
   private async finish(files: AgentFile[], command: string): Promise<void> {
+    const failed: string[] = [];
     for (const file of [...files]) {
-      const result = await this.callDiffCode<{ done: boolean }>(command, file.diffId);
-      if (!result?.done) this.log.appendLine(`${command} did nothing for ${file.path}: its diff is gone.`);
+      try {
+        const result = await this.callDiffCode<{ done: boolean }>(command, file.diffId);
+        if (!result?.done) this.log.appendLine(`${command} did nothing for ${file.path}: its diff is gone.`);
+      } catch (error) {
+        // Go on with the other files, and say which ones failed at the end.
+        failed.push(vscode.workspace.asRelativePath(file.path));
+        this.log.appendLine(`${command} failed for ${file.path}: ${error instanceof Error ? error.message : error}`);
+      }
     }
     this.refreshSoon();
+    if (failed.length > 0) {
+      void vscode.window.showErrorMessage(`agent-diff could not finish ${failed.join(", ")}. See the agent-diff output for why.`);
+    }
   }
 }

@@ -52,6 +52,8 @@ type ReviewNode = { repo: ReviewedRepo; file?: ComparedFile };
 export class Review {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly shownFiles = new Set<string>();
+  /** Diffs being added now, so openFile can wait for one another caller started. */
+  private readonly diffsBeingAdded = new Map<string, Promise<void>>();
   /** Files whose diff waits until the agent diff on them is kept or undone. */
   private readonly filesWaitingForAgent = new Map<string, ReviewNode>();
   private readonly viewed: Set<string>;
@@ -261,13 +263,23 @@ export class Review {
     if (node) await this.showDiff(node, uri);
   }
 
-  /** Show a file's diff. Cursor keeps diffs only while the window lives, so after a reload they are shown again. */
-  private async showDiff(node: ReviewNode, uri: vscode.Uri): Promise<void> {
-    if (this.isStopped) return;
-    const { repo, file } = node as Required<ReviewNode>;
-    const key = viewedKey(repo, file);
-    if (this.shownFiles.has(key)) return;
+  /**
+   * Show a file's diff. Cursor keeps diffs only while the window lives, so after a reload they are
+   * shown again. A diff being added already is waited for, so a caller can place the cursor after it.
+   */
+  private showDiff(node: ReviewNode, uri: vscode.Uri): Promise<void> {
+    if (this.isStopped) return Promise.resolve();
+    const key = viewedKey(node.repo, node.file!);
+    const beingAdded = this.diffsBeingAdded.get(key);
+    if (beingAdded) return beingAdded;
+    if (this.shownFiles.has(key)) return Promise.resolve();
     this.shownFiles.add(key);
+    const done = this.addDiff(node, uri, key).finally(() => this.diffsBeingAdded.delete(key));
+    this.diffsBeingAdded.set(key, done);
+    return done;
+  }
+
+  private async addDiff(node: ReviewNode, uri: vscode.Uri, key: string): Promise<void> {
     const before = this.readBefore(node);
     if (before === undefined) return;
     try {
