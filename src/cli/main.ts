@@ -127,12 +127,19 @@ async function takeSnapshots(files: string[]): Promise<void> {
       continue;
     }
     if (readSnapshot(file) && (await isEarlierChangeStillPending(file, windows))) {
+      keepForNextEdit(file);
       say(`kept earlier snapshot: ${file}`);
       continue;
     }
     saveSnapshot(current);
     say(`saved snapshot: ${file}`);
   }
+}
+
+/** Marks the kept snapshot, so a Keep or Undo before this edit's "show" doesn't delete it. */
+function keepForNextEdit(file: string): void {
+  const snapshot = readSnapshot(file);
+  if (snapshot) saveSnapshot({ ...snapshot, nextEditAt: Date.now() });
 }
 
 /**
@@ -197,7 +204,10 @@ async function handleCommandRun(command: string, input: any, open: boolean): Pro
   const windows = listWindows();
   for (const original of originals) {
     // Same rule as "snapshot": while an earlier change still waits for review, keep its snapshot.
-    if (readSnapshot(original.path) && (await isEarlierChangeStillPending(original.path, windows))) continue;
+    if (readSnapshot(original.path) && (await isEarlierChangeStillPending(original.path, windows))) {
+      keepForNextEdit(original.path);
+      continue;
+    }
     saveSnapshot(original);
   }
   await showChanges(originals.map((original) => toFullPath(original.path)), open);

@@ -22,6 +22,8 @@ import { findWindowForFile, listWindows } from "../cli/windows";
 const CHECK_EVERY_MS = 5_000;
 /** How often a diff that still waits marks its snapshot as not old (see deleteOldSnapshots). */
 const STILL_OPEN_EVERY_MS = 24 * 60 * 60 * 1000;
+/** How long after the agent's "snapshot" its edit's "show" is still waited for. */
+const NEXT_EDIT_WAIT_MS = 30 * 60 * 1000;
 
 export type CallDiffCode = <T>(command: string, ...args: unknown[]) => Promise<T>;
 /** Runs one task at a time, shared with the CLI's requests, so a check never runs halfway through a "show". */
@@ -111,9 +113,41 @@ export class SavedDiffs implements vscode.Disposable {
     this.notShownAgain.delete(toComparablePath(filePath));
     if (snapshot) {
       const windowKey = getWindowKey();
-      saveSnapshot({ ...snapshot, shown: true, windowFolder: findMyFolderFor(filePath), windowKey, after: readAfterText(filePath), updatedAt: Date.now() } as WindowSnapshot);
+      // The edit "snapshot" kept it for is shown now.
+      saveSnapshot({ ...snapshot, shown: true, windowFolder: findMyFolderFor(filePath), windowKey, after: readAfterText(filePath), updatedAt: Date.now(), nextEditAt: undefined } as WindowSnapshot);
     }
     this.checkSoon(300);
+  }
+
+  /**
+   * After Keep or Undo from the Agent Changes panel: the diff is done, so its snapshot goes now,
+   * not at the next check. A window closed right after Keep All would otherwise show the kept
+   * diffs again at its next start.
+   */
+  diffDone(filePath: string, how: "kept" | "undone"): void {
+    const file = toComparablePath(filePath);
+    const snapshot = this.findMySnapshots().find((mine) => toComparablePath(mine.path) === file);
+    if (snapshot) this.finishSnapshot(snapshot, how);
+  }
+
+  /**
+   * The snapshot of a diff that is done: deleted, unless the agent's "snapshot" kept it for its
+   * next edit meanwhile. Then that edit's "show" needs it, so it is kept, unshown: with the
+   * agent's text after a Keep, or the text from before after an Undo. When the caller doesn't
+   * know which, the file tells: after an Undo it holds the text from before again.
+   */
+  private finishSnapshot(snapshot: WindowSnapshot, how?: "kept" | "undone"): void {
+    this.doneSnapshots.set(toComparablePath(snapshot.path), snapshot);
+    const isWaitedFor = snapshot.nextEditAt !== undefined && Date.now() - snapshot.nextEditAt < NEXT_EDIT_WAIT_MS;
+    if (!isWaitedFor) {
+      deleteSnapshot(snapshot.path);
+      return;
+    }
+    const before = { existed: snapshot.existed, content: toLines(snapshot.content) };
+    const isUndone = !snapshot.after || (how ? how === "undone" : isSameAfterText(readAfterText(snapshot.path), before));
+    const start = isUndone ? { existed: snapshot.existed, content: snapshot.content } : snapshot.after!;
+    saveSnapshot({ path: snapshot.path, existed: start.existed, content: start.content, takenAt: Date.now() });
+    this.log.appendLine(`Kept the snapshot for the agent's next edit: ${snapshot.path}`);
   }
 
   checkSoon(delayMs = 300): void {
@@ -198,8 +232,7 @@ export class SavedDiffs implements vscode.Disposable {
       const live = originals.find((diff) => !diff.isReview && isSnapshotFile(diff));
       if (!live) {
         // Kept or undone, or cleared: nothing waits for review any more.
-        deleteSnapshot(snapshot.path);
-        this.doneSnapshots.set(toComparablePath(snapshot.path), snapshot);
+        this.finishSnapshot(snapshot);
         continue;
       }
       // The text after changes too: the user types and saves, or the agent edits again.

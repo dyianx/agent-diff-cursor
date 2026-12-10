@@ -25,6 +25,11 @@ export interface Snapshot {
   shown?: boolean;
   /** When the window last updated it, or showed it again at its start. */
   updatedAt?: number;
+  /**
+   * When "snapshot" kept it for the agent's next edit, as the diff still waited. If the diff is
+   * kept or undone before that edit's "show", the window keeps the snapshot for it.
+   */
+  nextEditAt?: number;
 }
 
 function getSnapshotFile(filePath: string): string {

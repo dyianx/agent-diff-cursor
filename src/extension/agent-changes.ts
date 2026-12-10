@@ -31,6 +31,8 @@ export class AgentChanges implements vscode.Disposable {
   constructor(
     private readonly callDiffCode: CallDiffCode,
     private readonly log: vscode.OutputChannel,
+    /** Told at once when a Keep or Undo here ends a file's diff (for its saved snapshot). */
+    private readonly onDiffDone: (filePath: string, how: "kept" | "undone") => void = () => {},
   ) {}
 
   start(): void {
@@ -133,6 +135,7 @@ export class AgentChanges implements vscode.Disposable {
       try {
         const result = await this.callDiffCode<{ done: boolean }>(command, file.diffId);
         if (!result?.done) this.log.appendLine(`${command} did nothing for ${file.path}: its diff is gone.`);
+        else this.onDiffDone(file.path, command === PATCH_COMMANDS.undoFile ? "undone" : "kept");
       } catch (error) {
         // Go on with the other files, and say which ones failed at the end.
         failed.push(vscode.workspace.asRelativePath(file.path));

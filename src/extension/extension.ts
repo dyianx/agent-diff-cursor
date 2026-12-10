@@ -93,13 +93,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(savedDiffs);
   // The diff code calls this when diffs change.
   context.subscriptions.push(vscode.commands.registerCommand(DIFFS_CHANGED_COMMAND, () => {
-    savedDiffs?.checkSoon();
+    // The diff code already waited for the changes to settle: check now, so a window closed right
+    // after Cursor's own Keep doesn't show the kept diff again at its next start.
+    savedDiffs?.checkSoon(0);
     review?.diffsChanged();
     agentChanges?.refreshSoon();
   }));
   if (!isDiffCodeReady) return;
   context.subscriptions.push(registerRowColours());
-  agentChanges = new AgentChanges(runPatchCommand, log);
+  agentChanges = new AgentChanges(runPatchCommand, log, (filePath, how) => savedDiffs?.diffDone(filePath, how));
   context.subscriptions.push(agentChanges);
   agentChanges.start();
   await savedDiffs.start();
