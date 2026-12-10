@@ -22,12 +22,17 @@ This is an independent tool. It is not made by, or affiliated with, Cursor or An
 
 Cursor has no public way to add inline diffs, so `install` does two things:
 
-- It adds a small piece of code to Cursor's `workbench.desktop.main.js` that passes diffs to
-  Cursor's inline diff service. It also updates the file's checksum in `product.json` so
-  Cursor does not report a corrupt install. The original files are backed up first.
-- It installs a small extension (`local.agent-diff`). The extension listens on
-  `127.0.0.1` with a random port and a secret token, so the command line can reach each
-  open Cursor window.
+- It adds a small loader (about ten lines) to Cursor's `workbench.desktop.main.js`. The loader
+  only finds two of Cursor's internal names and loads the real diff code, which ships in the
+  extension. It also updates the file's checksum in `product.json` so Cursor does not report a
+  corrupt install. The original files are backed up first.
+- It installs a small extension (`local.agent-diff`). When a Cursor window starts, the extension
+  loads the diff code into it through the loader. The command line then reaches each open window
+  through files in the tool's private data folder: it writes a request file, and the window
+  writes back an answer. No network port is opened.
+
+Because the diff code ships in the extension, an update to it only needs the new extension and
+a window reload, not `install`.
 
 ## Install
 
@@ -66,6 +71,8 @@ Options:
 `status` tells you when the patch is missing.
 
 If Cursor starts without the patch, the extension shows a warning that says to run `install`.
+If a Cursor update renamed something the diff code uses, the extension says what is missing,
+and `status` prints it too.
 
 To set up the agents again later, or in another project, run `agent-diff setup` in that
 folder. It asks the same questions, and Cursor can stay open.
@@ -178,14 +185,17 @@ this tool's diffs do not appear there.
 
 ## Limits
 
-- Cursor only. Tested with Cursor 3.29 on Windows. The patch looks for a few of Cursor's
-  internal names and stops with a clear message if a Cursor version changed them.
+- Cursor only. Tested with Cursor 3.29 and 3.32 on Windows. The patch looks for two of
+  Cursor's internal names and stops with a clear message if a Cursor version changed them.
+  The diff code checks the rest when a window starts.
 - Patching Cursor's files is not supported by Cursor. If something looks wrong, run
   `uninstall` and restart Cursor.
 - Snapshots are kept in `%LOCALAPPDATA%\agent-diff\snapshots` (macOS:
   `~/Library/Application Support/agent-diff`, Linux: `~/.local/state/agent-diff`). Only your user
   can open this folder.
   They are deleted after `show` finds no changes, after `clear`, or after 7 days.
+  The requests the command line sends to Cursor windows go in the same folder
+  (`windows\<window id>\`), never in your project, and are deleted once answered.
   Set `AGENT_DIFF_HOME` to use another folder.
 
 ## Building from source
