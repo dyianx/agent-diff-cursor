@@ -11,8 +11,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import {
+  CloseWindowResult,
   DIFFS_CHANGED_COMMAND,
   DiffInfo,
+  EndReviewResult,
   HEARTBEAT_EVERY_MS,
   PATCH_COMMANDS,
   PATCH_VERSION,
@@ -31,9 +33,9 @@ import {
   makePrivateFolder,
   writeJsonFile,
 } from "../shared/common";
-import { Compare, findCompareForFolders, getComparesFolder, isInside, listCompares, readCompare } from "../shared/compares";
+import { Compare, findCompareForFolders, getCompareFolder, getComparesFolder, isInside, listCompares, readCompare, saveCompare } from "../shared/compares";
 import { findCursorApp, installPatch, readPatchState } from "../cli/patcher";
-import { Review, closeReviewWindow } from "./review";
+import { Review, closeReviewWindow, findUnsavedInReview, revertDocuments } from "./review";
 import { SavedDiffs } from "./saved-diffs";
 
 /** Safety net for missed file events: fs.watch on Windows can merge or drop them. */
@@ -86,24 +88,54 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   savedDiffs = new SavedDiffs(window.windowId, runPatchCommand, runInTurn, log);
   context.subscriptions.push(savedDiffs);
   // The diff code calls this when diffs change.
-  context.subscriptions.push(vscode.commands.registerCommand(DIFFS_CHANGED_COMMAND, () => savedDiffs?.checkSoon()));
+  context.subscriptions.push(vscode.commands.registerCommand(DIFFS_CHANGED_COMMAND, () => {
+    savedDiffs?.checkSoon();
+    review?.diffsChanged();
+  }));
   if (!isDiffCodeReady) return;
   await savedDiffs.start();
   const compare = findCompareForFolders(getOpenFolders());
   if (compare) await showReview(compare, false);
 }
 
-/** Show a branch review in this window. One review at a time per window. */
-async function showReview(compare: Compare, isNew: boolean): Promise<void> {
+/**
+ * Show a branch review in this window. One review at a time per window: when another one shows,
+ * this throws at once, before anything starts, so a caller that doesn't wait for the returned
+ * promise still hears it.
+ */
+function showReview(compare: Compare, isNew: boolean): Promise<void> {
   if (review) {
-    if (review.compare.id === compare.id) return;
+    if (review.compare.id === compare.id) return Promise.resolve();
     throw new Error(`This window already shows the review of ${review.compare.source}. End it first.`);
   }
+  rememberWindowFolder(compare);
   const started = new Review(compare, runPatchCommand, log, () => {
     if (review === started) review = undefined;
+  }, (kept) => {
+    void Promise.resolve().then(() => showReview(kept, false)).catch((error) => void vscode.window.showErrorMessage(`Agent Diff: ${errorMessage(error)}`));
   });
   review = started;
-  await started.start(isNew);
+  return started.start(isNew);
+}
+
+/**
+ * The first window to show a review keeps it: save its folder in the review, so a window with a
+ * parent folder open doesn't show the same review too after a reload.
+ */
+function rememberWindowFolder(compare: Compare): void {
+  if (compare.windowFolder) return;
+  const windowFolder = getOpenFolders()
+    .filter((folder) => isInside(compare.root, folder))
+    .sort((a, b) => b.length - a.length)[0];
+  if (!windowFolder) return;
+  compare.windowFolder = windowFolder;
+  const latest = readCompare(getCompareFolder(compare.id));
+  if (!latest || latest.ended) return;
+  try {
+    saveCompare({ ...latest, windowFolder });
+  } catch (error) {
+    log.appendLine(`Could not save which window shows the review: ${errorMessage(error)}`);
+  }
 }
 
 /** A review folder the command line named: it must be in the data folder's compares folder. */
@@ -358,7 +390,11 @@ async function handleRequest(request: WindowRequest): Promise<unknown> {
       if (request.original !== null && typeof request.original !== "string") throw new Error("original must be text or null.");
       const uri = vscode.Uri.file(request.path);
       const result = await runPatchCommand<ShowResult>(PATCH_COMMANDS.show, uri, request.original);
-      if (result.changed) savedDiffs?.markShown(request.path);
+      if (result.changed) {
+        savedDiffs?.markShown(request.path);
+        // Cursor shows one diff per file, so this agent diff replaced the review's, if any.
+        review?.agentDiffShown(request.path);
+      }
       if (request.open && result.changed) {
         await vscode.window.showTextDocument(uri, { preview: true, preserveFocus: true });
       }
@@ -375,21 +411,38 @@ async function handleRequest(request: WindowRequest): Promise<unknown> {
     case "startReview": {
       const { compare } = readReviewFromRequest(request.path);
       if (compare.ended || !getOpenFolders().some((folder) => isInside(compare.root, folder))) throw new Error("This window doesn't have that review's folder open.");
-      // Not awaited: opening the first file can take a while, and the CLI is waiting.
-      void showReview(compare, true).catch((error) => void vscode.window.showErrorMessage(`Agent Diff: ${errorMessage(error)}`));
+      // Throws here when another review shows. Not awaited after that: opening the first file
+      // can take a while, and the CLI is waiting.
+      const starting = showReview(compare, true);
+      void starting.catch((error) => void vscode.window.showErrorMessage(`Agent Diff: ${errorMessage(error)}`));
       return { started: true };
     }
     case "endReview": {
       const { compare } = readReviewFromRequest(request.path);
+      // The CLI switches the branches back next, under any unsaved changes.
+      const unsaved = findUnsavedInReview(compare);
+      if (unsaved.length > 0 && !request.force) {
+        const kept: EndReviewResult = { ended: false, unsaved: unsaved.map((document) => document.fileName) };
+        return kept;
+      }
       if (review && review.compare.id === compare.id) await review.stop();
-      return { ended: true };
+      await revertDocuments(unsaved);
+      const ended: EndReviewResult = { ended: true };
+      return ended;
     }
     case "closeWindow": {
       if (!review || review.compare.mode !== "worktree") throw new Error("Only a branch review window can be closed this way.");
       const compare = review.compare;
+      // Closing throws away every unsaved change in this window.
+      const unsaved = vscode.workspace.textDocuments.filter((document) => document.isDirty);
+      if (unsaved.length > 0 && !request.force) {
+        const kept: CloseWindowResult = { closed: false, unsaved: unsaved.map((document) => document.fileName) };
+        return kept;
+      }
       // After the answer is written, so the CLI hears back before this window goes.
       setTimeout(() => void closeReviewWindow(compare, log), 300);
-      return { closing: true };
+      const closed: CloseWindowResult = { closed: true };
+      return closed;
     }
     case "clear": {
       const uri = typeof request.path === "string" ? vscode.Uri.file(request.path) : undefined;

@@ -35,7 +35,7 @@ interface WindowState {
 
 /** The style element that hides the Keep / Undo buttons while a branch review file is active. */
 const REVIEW_STYLE_ID = "agent-diff-review-style";
-/** Set on <body> while the active editor shows a branch review file. */
+/** Set on <body> while the active editor shows a branch review diff. */
 const REVIEW_ACTIVE_CLASS = "agent-diff-review-active";
 /**
  * Every Keep and Undo (buttons, shortcuts, Keep File, Keep All) ends in one of these methods of
@@ -43,7 +43,7 @@ const REVIEW_ACTIVE_CLASS = "agent-diff-review-active";
  */
 const DIFF_ACTIONS = ["acceptDiff", "rejectDiff", "acceptPartialDiff", "rejectPartialDiff"];
 /**
- * While a branch review file is active: hide the hunk's Keep / Undo, the top file bar's
+ * While the active editor shows a branch review diff: hide the hunk's Keep / Undo, the top file bar's
  * Keep File / Undo File / Keep all changes, and the bottom bar's Undo / Keep / Keep all changes.
  * The arrows, "1 of 3", "2 / 5" and Review Next File stay. (Cursor 3.32 class names.)
  */
@@ -52,8 +52,11 @@ body.${REVIEW_ACTIVE_CLASS} .inline-diff-hover-container .partialHoverButton,
 body.${REVIEW_ACTIVE_CLASS} .breadcrumbs-action-btn.anysphere-button,
 body.${REVIEW_ACTIVE_CLASS} .breadcrumbs-action-btn.anysphere-outline-button,
 body.${REVIEW_ACTIVE_CLASS} .pure-ai-prompt-bar .diff-review-primary-actions,
-body.${REVIEW_ACTIVE_CLASS} .pure-ai-prompt-bar .anysphere-text-button { display: none !important; }
+body.${REVIEW_ACTIVE_CLASS} .pure-ai-prompt-bar .gap-1\\.5 > .anysphere-text-button { display: none !important; }
 `;
+// The last rule is only the bottom bar's "Keep all changes", which sits beside "Review next file"
+// in a "gap-1.5" row. The bar's "Cancel" (stop the agent) is a text button too, alone in a plain
+// <div>, and must stay.
 
 interface LoaderNames {
   createDecorator: (serviceId: string) => any;
@@ -107,6 +110,23 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
       reviewDiffs.delete(oldest);
     }
   };
+
+  // Keep / Undo are hidden while the active editor shows a branch review diff. This follows the
+  // diff, not the file: when the agent edits a file of the review, its diff replaces the review's
+  // there, and must keep its Keep / Undo.
+  let activeUri: any = null;
+  const updateReviewClass = () => {
+    let isReviewShown = false;
+    try {
+      isReviewShown = activeUri != null && getService("inlineDiffs").diffInfos.some((diff: any) => reviewDiffs.has(diff.diffId) && isSameFile(diff.uri, activeUri));
+    } catch {
+      // No inline diff service, so no diffs show.
+    }
+    document.body.classList.toggle(REVIEW_ACTIVE_CLASS, isReviewShown);
+  };
+  // An agent diff of this tool on the file, waiting for Keep or Undo.
+  const hasAgentDiff = (uri: any) => getService("inlineDiffs").diffInfos.some((diff: any) =>
+    ourDiffs.has(diff.diffId) && !reviewDiffs.has(diff.diffId) && isSameFile(diff.uri, uri));
 
   // Tell the extension when diffs change (a new diff, Keep, Undo), so it saves the snapshots of
   // the diffs still waiting. Grouped, since one Keep File changes many things at once.
@@ -240,7 +260,10 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
     console.error("[agent-diff] could not listen for Undo:", error);
   }
   try {
-    disposables.push(getService("inlineDiffs").onDidChangeDiffInfos(tellExtensionSoon));
+    disposables.push(getService("inlineDiffs").onDidChangeDiffInfos(() => {
+      tellExtensionSoon();
+      updateReviewClass();
+    }));
   } catch (error) {
     console.error("[agent-diff] could not listen for diff changes:", error);
   }
@@ -288,9 +311,13 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   }
   document.getElementById(REVIEW_STYLE_ID)!.textContent = REVIEW_STYLE;
 
-  // options.review: a branch review diff. Keep and Undo do nothing on it (see above).
+  // options.review: a branch review diff. Keep and Undo do nothing on it (see above). It never
+  // replaces an agent diff that waits for Keep or Undo: the agent's edit is newer, and only that
+  // diff can be kept or undone. The answer says so, and the review shows its diff later.
   disposables.push(commandsRegistry.registerCommand("_agentDiff.show", async (_accessor: any, uri: any, originalText: string | null, options?: { review?: boolean }) => {
     const isReview = Boolean(options && options.review);
+    const waitsForAgentDiff = { diffId: null, changed: false, waitsForAgentDiff: true };
+    if (isReview && hasAgentDiff(uri)) return waitsForAgentDiff;
     const inlineDiffs = getService("inlineDiffs");
     const textFiles = getService("textFiles");
     const textModels = getService("textModels");
@@ -299,6 +326,8 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
     await textFiles.files.resolve(uri, { reload: { async: false }, forceReadFromFile: true }).catch(() => {});
     const reference = await textModels.createModelReference(uri);
     try {
+      // Checked again: the agent's diff may have come while the file loaded.
+      if (isReview && hasAgentDiff(uri)) return waitsForAgentDiff;
       const currentLines: string[] = reference.object.textEditorModel.getLinesContent();
       // Only build on a diff this tool made. Cursor can leave old agent diffs behind with no
       // hunks, and their original text may be out of date. (Adding our diff still replaces any
@@ -331,6 +360,8 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
       if (!handler) return { diffId: null, changed: true };
       rememberOurDiff(handler.id);
       if (isReview) reviewDiffs.add(handler.id);
+      // Cursor told about the new diff before it was marked as a review diff.
+      updateReviewClass();
       changeEditHandling(Object.getPrototypeOf(handler));
       return { diffId: handler.id, changed: true };
     } finally {
@@ -361,12 +392,16 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   }));
 
   // The text from before of each agent diff this tool shows. It changes as hunks are kept, and
-  // as the user types outside the hunks. Review diffs are left out: git keeps theirs.
+  // as the user types outside the hunks. Review diffs are only marked, without text: git keeps theirs.
   disposables.push(commandsRegistry.registerCommand("_agentDiff.originals", () => {
     const inlineDiffs = getService("inlineDiffs");
-    const originals: { path: string; original: string }[] = [];
+    const originals: { path: string; original: string; isReview?: boolean }[] = [];
     for (const diff of inlineDiffs.diffInfos) {
-      if (!ourDiffs.has(diff.diffId) || reviewDiffs.has(diff.diffId)) continue;
+      if (!ourDiffs.has(diff.diffId)) continue;
+      if (reviewDiffs.has(diff.diffId)) {
+        originals.push({ path: diff.uri.fsPath, original: "", isReview: true });
+        continue;
+      }
       const handler = inlineDiffs.getHandlerByDiffId(diff.diffId);
       if (!handler) continue;
       originals.push({ path: diff.uri.fsPath, original: handler.inlineDiff.originalTextLines.join("\n") });
@@ -378,9 +413,11 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   // first, which the user already answered by choosing End Review.
   disposables.push(commandsRegistry.registerCommand("_agentDiff.closeWindow", () => getService("nativeHost").closeWindow()));
 
-  // The extension calls this when the active editor changes: true while it shows a review file.
-  disposables.push(commandsRegistry.registerCommand("_agentDiff.reviewActive", (_accessor: any, isActive: boolean) => {
-    document.body.classList.toggle(REVIEW_ACTIVE_CLASS, Boolean(isActive));
+  // While a branch review shows, the extension calls this when the active editor changes, with
+  // its file (null when there is none).
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.reviewActive", (_accessor: any, uri: any) => {
+    activeUri = uri ?? null;
+    updateReviewClass();
   }));
 
   // Ending a review: remove its diffs without changing any text. With diffIds, only those.
@@ -393,7 +430,8 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
       inlineDiffs.remove(diff.diffId, { shouldStorePrevState: false });
       clearedCount++;
     }
-    if (!Array.isArray(diffIds)) document.body.classList.remove(REVIEW_ACTIVE_CLASS);
+    if (!Array.isArray(diffIds)) activeUri = null;
+    updateReviewClass();
     return { cleared: clearedCount };
   }));
 

@@ -105,15 +105,32 @@ export interface Compare {
   createdAt: number;
   /** Set when the review was ended, so what is left of it is deleted without asking. */
   ended?: boolean;
+  /**
+   * The open folder of the Cursor window that showed the review first. From then on it shows
+   * only in a window with exactly this folder open, not also in one with a parent folder open.
+   */
+  windowFolder?: string;
 }
 
 export const getCompareFile = (compareFolder: string) => path.join(compareFolder, COMPARE_FILE_NAME);
 
+/** A full commit ID (SHA-1 or SHA-256), never a name or anything git could read as an option. */
+const isCommitId = (value: unknown) => typeof value === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/i.test(value);
+
+/** The commits a review gives to git. A file edited by hand to hold anything else is not trusted. */
+const hasCommitIds = (repo: ReviewedRepo) =>
+  [repo.baseCommit, repo.sourceCommit, repo.destinationCommit, repo.checkoutCommit].every(isCommitId)
+  && (!repo.previousHead || (typeof repo.previousHead.name === "string" && !repo.previousHead.name.startsWith("-")));
+
 export function readCompare(compareFolder: string): Compare | undefined {
   try {
     const compare = JSON.parse(fs.readFileSync(getCompareFile(compareFolder), "utf8"));
-    // Reviews made by older versions have no "repos" list. They can only be deleted.
-    return Array.isArray(compare.repos) ? compare : undefined;
+    // Reviews made by older versions have no "repos" list. They can only be deleted, as can one
+    // whose commits are not commit IDs.
+    if (!Array.isArray(compare.repos) || !compare.repos.every(hasCommitIds)) return undefined;
+    // The review is saved back where it was read from, whatever "id" the file says (or lacks).
+    compare.id = path.basename(compareFolder);
+    return compare;
   } catch {
     return undefined;
   }
@@ -143,12 +160,16 @@ export function isInside(filePath: string, folder: string): boolean {
   return file === parent || file.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 }
 
-/** The review a window with these folders shows: one whose folder is one of them, or inside one. */
+/**
+ * The review a window with these folders shows: the one it showed before (its window folder is
+ * one of them), or one not shown anywhere yet whose folder is one of them, or inside one.
+ */
 export function findCompareForFolders(folders: string[]): Compare | undefined {
+  const isOpen = (folder: string) => folders.some((open) => toComparablePath(open) === toComparablePath(folder));
   return listCompares()
     .map(({ compare }) => compare)
     .filter((compare): compare is Compare => Boolean(compare) && !compare!.ended)
-    .filter((compare) => folders.some((folder) => isInside(compare.root, folder)))
+    .filter((compare) => compare.windowFolder ? isOpen(compare.windowFolder) : folders.some((folder) => isInside(compare.root, folder)))
     .sort((a, b) => b.createdAt - a.createdAt)[0];
 }
 
@@ -181,9 +202,19 @@ export const gitText = (folder: string, args: string[]): string | undefined => {
 
 /** Tracked files with changes that are not committed. These stop git from switching branches. */
 export function listUncommitted(folder: string): string[] {
-  const result = runGit(folder, ["status", "--porcelain", "-z", "--untracked-files=no"]);
+  // A submodule on another commit is left out: switching doesn't mind it, and stash can't put it aside.
+  const result = runGit(folder, ["status", "--porcelain", "-z", "--untracked-files=no", "--ignore-submodules=all"]);
   if (!result.ok) return [];
-  return result.output.toString("utf8").split("\0").filter(Boolean).map((line) => line.slice(3));
+  const entries = result.output.toString("utf8").split("\0");
+  const files: string[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (!entry) continue;
+    files.push(entry.slice(3));
+    // A rename or copy ("R  new", "C  new") is followed by the old name, with no status letters.
+    if (entry[0] === "R" || entry[0] === "C" || entry[1] === "R" || entry[1] === "C") i++;
+  }
+  return files;
 }
 
 /** What the checkout is on now: a branch, or a commit when no branch is checked out. */
@@ -198,10 +229,16 @@ export function currentHead(folder: string): { name: string; isBranch: boolean }
  * Files changed during the review, as "<repo name>/<path>". In place these are the uncommitted
  * changes in each repository the review switched (the others aren't switched back, so their
  * changes are not in the way). In a worktree, everything that differs from the branch.
+ * Another repository of the review inside this one (a metarepo that is itself a repository) is
+ * not an edit: its copy or its switched branch shows there as a new or changed folder.
  */
 export function listReviewEdits(compare: Compare): string[] {
   const edits: string[] = [];
   for (const repo of compare.repos) {
+    const isOtherRepo = (file: string) => {
+      const full = path.join(repo.folder, ...file.split("/").filter(Boolean));
+      return compare.repos.some((other) => other !== repo && isInside(full, other.folder));
+    };
     if (!fs.existsSync(repo.folder)) continue;
     if (compare.mode === "in-place" && !repo.previousHead) continue;
     const changed = compare.mode === "in-place"
@@ -210,7 +247,7 @@ export function listReviewEdits(compare: Compare): string[] {
         ...(gitText(repo.folder, ["diff", "--name-only", "HEAD"]) ?? "").split("\n"),
         ...(gitText(repo.folder, ["ls-files", "--others", "--exclude-standard"]) ?? "").split("\n"),
       ].filter(Boolean);
-    edits.push(...changed.map((file) => `${repo.name}/${file}`));
+    edits.push(...changed.filter((file) => !isOtherRepo(file)).map((file) => `${repo.name}/${file}`));
   }
   return edits;
 }
@@ -228,7 +265,10 @@ export function switchBack(compare: Compare): string[] {
     const now = currentHead(repo.folder);
     if (now && now.isBranch === before.isBranch && now.name === before.name) continue;
     const result = runGit(repo.folder, before.isBranch ? ["switch", before.name] : ["switch", "--detach", before.name]);
-    if (!result.ok) problems.push(`${repo.name}: could not switch back to ${before.name}: ${result.error.split("\n")[0]}`);
+    // A failing post-checkout hook makes git exit 1 after switching: what counts is where it is now.
+    const after = result.ok ? undefined : currentHead(repo.folder);
+    const isBack = after && after.isBranch === before.isBranch && after.name === before.name;
+    if (!result.ok && !isBack) problems.push(`${repo.name}: could not switch back to ${before.name}: ${result.error.split("\n")[0]}`);
   }
   return problems;
 }
@@ -248,7 +288,9 @@ function readOldWorktree(compareFolder: string): { repo: string; folder: string 
  * compare.json. Returns a problem, or undefined when all went.
  */
 export function removeCompare(compareFolder: string, compare: Compare | undefined): string | undefined {
-  const repos: { repo: string; folder: string }[] = compare?.mode === "worktree" ? compare.repos : compare ? [] : readOldWorktree(compareFolder);
+  // Only copies inside the review's own folder: never a worktree of the user's.
+  const repos = (compare?.mode === "worktree" ? compare.repos : compare ? [] : readOldWorktree(compareFolder))
+    .filter((repo) => typeof repo.folder === "string" && typeof repo.repo === "string" && isInside(repo.folder, compareFolder) && !isInside(compareFolder, repo.folder));
   for (const repo of repos) {
     // Git also forgets the worktree this way. When it fails (files in use), the folder is removed below.
     if (fs.existsSync(repo.repo)) runGit(repo.repo, ["worktree", "remove", "--force", repo.folder]);

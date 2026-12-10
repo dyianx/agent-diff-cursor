@@ -197,6 +197,9 @@ What's gone is **Keep** and **Undo**, on the changes, in the file bar (**Keep Fi
 File**, **Keep all changes**) and in the bottom bar. Their shortcuts do nothing on review diffs:
 the changes are already in the branch.
 
+If an agent edits a file of the review, its edit shows as a normal agent diff, with Keep and
+Undo. Once you keep or undo it, the review's diff comes back.
+
 **The Review panel.** The Explorer gets a **Review** panel that lists the changed files (A added,
 M changed, D deleted), each with a **Viewed** tick, like a pull request page. The status bar shows
 `feature 2/5 viewed`. **Alt+F5** opens the next file you haven't ticked; **Shift+Alt+F5** goes to
@@ -211,7 +214,10 @@ the files by repository. Useful when a feature is split into one pull request pe
 status bar) removes the diffs and switches each repository back to the branch it was on. If you
 have uncommitted changes, it asks first; git keeps them when it can. From the command line,
 `agent-diff compare --end` does the same for every open review, and refuses when there are
-uncommitted changes unless you add `--force`. If you stashed changes before the review, run the
+uncommitted changes unless you add `--force`. It also stops when a file in the review window
+has typing that is not saved; `--force` throws that typing away. If a repository can't switch
+back (say, a file in the way), the review stays: clear the way as it says, then run
+`agent-diff compare --end` again. If you stashed changes before the review, run the
 `git stash pop` it printed.
 
 **`--worktree`: review in a separate copy.** With `--worktree`, your checkout is left as it is.

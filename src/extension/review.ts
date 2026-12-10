@@ -5,6 +5,7 @@
 // Keep / Undo: the changes are already in the branch. A "Review" panel in the Explorer lists
 // the files by repository, each with a Viewed tick.
 import { spawn } from "node:child_process";
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { PATCH_COMMANDS, ShowResult } from "../shared/common";
@@ -12,6 +13,7 @@ import {
   Compare,
   ComparedFile,
   ReviewedRepo,
+  currentHead,
   describeComparison,
   describeSides,
   findReviewFile,
@@ -50,6 +52,8 @@ const KIND_LETTERS = { added: "A", changed: "M", deleted: "D" } as const;
 export class Review {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly shownFiles = new Set<string>();
+  /** Files whose diff waits until the agent diff on them is kept or undone. */
+  private readonly filesWaitingForAgent = new Map<string, ReviewNode>();
   private readonly viewed: Set<string>;
   private readonly treeChanged = new vscode.EventEmitter<ReviewNode | undefined>();
   private tree?: vscode.TreeView<ReviewNode>;
@@ -62,6 +66,8 @@ export class Review {
     private readonly log: vscode.OutputChannel,
     /** Called once the review no longer shows in this window. */
     private readonly onStopped: () => void,
+    /** End Review could not switch every repository back, so the review stays: show it again. */
+    private readonly onKept: (kept: Compare) => void,
   ) {
     this.viewed = new Set(compare.viewed ?? []);
     // The panel needs the same node objects every time it asks.
@@ -186,7 +192,11 @@ export class Review {
 
   private saveViewed(): void {
     // Read it again first: the command line may have ended the review meanwhile.
-    const latest = readCompare(getCompareFolder(this.compare.id)) ?? this.compare;
+    const latest = readCompare(getCompareFolder(this.compare.id));
+    if (!latest || latest.ended) {
+      void this.stopEndedElsewhere();
+      return;
+    }
     this.compare.viewed = [...this.viewed];
     try {
       saveCompare({ ...latest, viewed: this.compare.viewed });
@@ -211,10 +221,28 @@ export class Review {
     return found ? this.nodeFor(found.repo, found.file) : undefined;
   }
 
+  /** The diff code hides Keep / Undo while this file shows a review diff (not an agent diff). */
   private tellDiffCodeAboutActiveEditor(): void {
-    const uri = vscode.window.activeTextEditor?.document.uri;
-    const isReviewFile = Boolean(uri && this.findNode(uri));
-    void this.callDiffCode(PATCH_COMMANDS.reviewActive, isReviewFile).catch(() => {});
+    const uri = vscode.window.activeTextEditor?.document.uri ?? null;
+    void this.callDiffCode(PATCH_COMMANDS.reviewActive, uri).catch(() => {});
+  }
+
+  /** An agent diff now shows on this file instead of its review diff. */
+  agentDiffShown(filePath: string): void {
+    const node = this.findNode(vscode.Uri.file(filePath));
+    if (!node) return;
+    const key = viewedKey(node.repo, node.file!);
+    this.shownFiles.delete(key);
+    this.filesWaitingForAgent.set(key, node);
+  }
+
+  /** Diffs changed (Keep, Undo): show the review diffs that waited for an agent diff to be done. */
+  diffsChanged(): void {
+    if (this.isStopped) return;
+    for (const [key, node] of [...this.filesWaitingForAgent]) {
+      this.filesWaitingForAgent.delete(key);
+      void this.showDiff(node, this.uriOf(node));
+    }
   }
 
   private async showDiffFor(uri: vscode.Uri): Promise<void> {
@@ -241,6 +269,11 @@ export class Review {
     }
     try {
       const shown = await this.callDiffCode<ShowResult>(PATCH_COMMANDS.show, uri, before, { review: true });
+      if (shown?.waitsForAgentDiff) {
+        this.shownFiles.delete(key);
+        this.filesWaitingForAgent.set(key, node);
+        return;
+      }
       // The review ended while this diff was being added: take it away again.
       if (this.isStopped && shown?.diffId) await this.callDiffCode(PATCH_COMMANDS.clearReview, [shown.diffId]);
     } catch (error) {
@@ -266,7 +299,9 @@ export class Review {
     if (files.length === 0) return;
     const uri = vscode.window.activeTextEditor?.document.uri;
     const current = uri ? this.findNode(uri) : undefined;
+    // From a file outside the review, Next goes to the first file and Previous to the last.
     let index = current ? files.indexOf(current) : -1;
+    if (index === -1 && step === -1) index = files.length;
     for (let tries = 0; tries < files.length; tries++) {
       index = (index + step + files.length) % files.length;
       const node = files[index];
@@ -294,12 +329,23 @@ export class Review {
     else if (picked.end) await this.end();
   }
 
+  /**
+   * The review was ended from the command line or another window (its folder is gone, or it is
+   * marked as ended): only stop showing it here.
+   */
+  private async stopEndedElsewhere(): Promise<void> {
+    if (this.isStopped) return;
+    this.log.appendLine(`The review of ${this.compare.source} was already ended.`);
+    await this.stop();
+    void vscode.window.showInformationMessage(`Agent Diff: the review of ${this.compare.source} was already ended.`);
+  }
+
   /** End Review: switch the branches back (in place), or close the window and delete the copy. */
   async end(): Promise<void> {
-    // In place, only the repositories the review switched are switched back.
-    const ending = this.compare.mode === "in-place" ? this.compare.repos.filter((repo) => repo.previousHead) : this.compare.repos;
-    const inReview = (uri: vscode.Uri) => uri.scheme === "file" && ending.some((repo) => isInside(uri.fsPath, repo.folder));
-    const unsaved = vscode.workspace.textDocuments.filter((document) => document.isDirty && inReview(document.uri));
+    const latest = readCompare(getCompareFolder(this.compare.id));
+    if (!latest || latest.ended) return this.stopEndedElsewhere();
+    const ending = reposToEnd(this.compare);
+    const unsaved = findUnsavedInReview(this.compare);
     const edits = listReviewEdits(this.compare);
     if (this.compare.mode === "in-place") {
       if (unsaved.length > 0) {
@@ -319,8 +365,28 @@ export class Review {
       // Remove the diffs first, so switching branches doesn't look like edits to them.
       await this.stop();
       const problems = switchBack(this.compare);
+      const notBack = problems.length > 0 ? this.compare.repos.filter((repo) => !isSwitchedBack(repo)) : [];
+      if (notBack.some(canSwitchBackLater)) {
+        // Keep the review, so End Review can switch back once the way is clear. The repositories
+        // that did switch back have nothing left to do. (Same as "agent-diff compare --end".)
+        const repos = this.compare.repos.map((repo) => (isSwitchedBack(repo) ? { ...repo, previousHead: undefined } : repo));
+        const kept: Compare = { ...(readCompare(getCompareFolder(this.compare.id)) ?? this.compare), repos, ended: false };
+        saveCompare(kept);
+        this.log.appendLine(`Kept the review of ${this.compare.source}: some repositories could not switch back.`);
+        for (const problem of problems) this.log.appendLine(`  ${problem}`);
+        void vscode.window.showWarningMessage(
+          `Agent Diff: the review of ${this.compare.source} is kept: ${problems.join("; ")}. Commit or stash what is in the way, then press End Review again.`,
+          "Show Details",
+        ).then((answer) => { if (answer) this.log.show(true); });
+        this.onKept(kept);
+        return;
+      }
       if (problems.length > 0) {
-        void vscode.window.showWarningMessage(`Agent Diff: the review ended, but ${problems.join("; ")}`);
+        // What these repositories were on is gone (a branch deleted during the review, or one
+        // with no commits yet), so a retry can't help: end anyway and say where they are.
+        const leftOn = notBack.map((repo) => `${repo.name} is left on ${currentHead(repo.folder)?.name ?? "the review's commit"} (${repo.previousHead!.name} no longer exists)`);
+        for (const line of [...problems, ...leftOn]) this.log.appendLine(`warning: ${line}`);
+        void vscode.window.showWarningMessage(`Agent Diff: the review ended, but ${[...problems, ...leftOn].join("; ")}. Switch it yourself to where you want it.`);
       } else {
         // Notifications join lines into one, and branch names can be long, so with several
         // repositories the list goes to the output panel, one repository per line.
@@ -366,6 +432,7 @@ export class Review {
       this.log.appendLine(`Could not remove the review's diffs: ${error instanceof Error ? error.message : error}`);
     }
     void vscode.commands.executeCommand("setContext", "agentDiff.isReview", false);
+    this.filesWaitingForAgent.clear();
     // The empty pages of deleted files mean nothing without the review.
     const deletedFileTabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs)
       .filter((tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === DELETED_FILE_SCHEME);
@@ -375,17 +442,48 @@ export class Review {
   }
 }
 
-/** For a review in a separate copy: close the window, then delete the copy (End Review, and the CLI's "compare --end"). */
-export async function closeReviewWindow(compare: Compare, log: vscode.OutputChannel): Promise<void> {
-  log.appendLine(`Ending the review of ${compare.source}.`);
-  const compareFolder = getCompareFolder(compare.id);
-  saveCompare({ ...(readCompare(compareFolder) ?? compare), ended: true });
-  // Unsaved edits would make Cursor ask to save them while closing.
-  for (const document of vscode.workspace.textDocuments) {
+/** In place: the repository is on what it was on before the review (or has nothing to switch back). */
+function isSwitchedBack(repo: ReviewedRepo): boolean {
+  const now = currentHead(repo.folder);
+  return !repo.previousHead || !fs.existsSync(repo.folder) || (now?.isBranch === repo.previousHead.isBranch && now.name === repo.previousHead.name);
+}
+
+/** What the repository was on before the review still exists, so switching back can work once the way is clear. */
+function canSwitchBackLater(repo: ReviewedRepo): boolean {
+  const before = repo.previousHead!;
+  return runGit(repo.folder, ["rev-parse", "--verify", "--quiet", before.isBranch ? `refs/heads/${before.name}` : `${before.name}^{commit}`]).ok;
+}
+
+/** The repositories ending the review changes: in place, only those it switched (they are switched back). */
+function reposToEnd(compare: Compare): ReviewedRepo[] {
+  return compare.mode === "in-place" ? compare.repos.filter((repo) => repo.previousHead) : compare.repos;
+}
+
+/** Open files with unsaved changes in the repositories that ending the review changes. */
+export function findUnsavedInReview(compare: Compare): vscode.TextDocument[] {
+  const repos = reposToEnd(compare);
+  return vscode.workspace.textDocuments.filter((document) =>
+    document.isDirty && document.uri.scheme === "file" && repos.some((repo) => isInside(document.uri.fsPath, repo.folder)));
+}
+
+/** Throw away the unsaved changes of these files. */
+export async function revertDocuments(documents: readonly vscode.TextDocument[]): Promise<void> {
+  for (const document of documents) {
     if (!document.isDirty) continue;
     await vscode.window.showTextDocument(document, { preview: false });
     await vscode.commands.executeCommand("workbench.action.files.revert");
   }
+}
+
+/** For a review in a separate copy: close the window, then delete the copy (End Review, and the CLI's "compare --end"). */
+export async function closeReviewWindow(compare: Compare, log: vscode.OutputChannel): Promise<void> {
+  log.appendLine(`Ending the review of ${compare.source}.`);
+  const compareFolder = getCompareFolder(compare.id);
+  // Its folder is gone when the command line already ended it.
+  const latest = readCompare(compareFolder);
+  if (latest) saveCompare({ ...latest, ended: true });
+  // Unsaved edits would make Cursor ask to save them while closing.
+  await revertDocuments(vscode.workspace.textDocuments);
   // A small helper deletes the copies after this window (and so this process) is gone. It runs
   // on Cursor's own Node.js, so nothing else needs to be installed.
   const helper = path.join(__dirname, "end-review.js");

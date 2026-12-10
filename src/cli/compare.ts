@@ -7,7 +7,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { makePrivateFolder, toComparablePath } from "../shared/common";
+import { WindowInfo, makePrivateFolder, toComparablePath } from "../shared/common";
 import {
   ChangeKind,
   Compare,
@@ -22,6 +22,7 @@ import {
   listCompares,
   listReviewEdits,
   listUncommitted,
+  readCompare,
   removeCompare,
   runGit,
   saveCompare,
@@ -54,10 +55,41 @@ const PREVIEW_AUTHOR = ["-c", "user.name=agent-diff", "-c", "user.email=agent-di
 /** How much of a commit's first message line its label shows. */
 const SUBJECT_LENGTH = 50;
 
+/**
+ * An in-place review is saved before anything is switched, with each repository's branch to go
+ * back to, so a run stopped midway (Ctrl-C, a closed terminal) can still be ended. Until every
+ * switch is done it is saved as ended, so no Cursor window shows it, and this file in its folder
+ * says it is not over: "--end" switches back what got switched.
+ */
+const SWITCHING_FILE = "switching";
+const isSwitching = (compareFolder: string) => fs.existsSync(path.join(compareFolder, SWITCHING_FILE));
+/** An in-place review that is open, or was stopped while switching. Either way it still has to switch back. */
+const isOpenInPlace = (folder: string, compare: Compare | undefined): compare is Compare =>
+  Boolean(compare) && compare!.mode === "in-place" && (!compare!.ended || isSwitching(folder));
+
 /** A repository that has the branch, with everything worked out but not yet switched or copied. */
 type PlannedRepo = Omit<ReviewedRepo, "previousHead">;
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/**
+ * Git runs the post-checkout hook (husky, an install script) after switching or making a
+ * worktree, and exits 1 when the hook fails, though the work is done. So what git did is checked,
+ * not its exit code, and the hook's message goes in a note.
+ */
+const hookNote = (name: string, error: string) => {
+  // Git's own lines about the switch come first; the hook's message is what follows.
+  const gitLines = /^(Previous HEAD position was|HEAD is now at|Switched to|Your branch|Preparing worktree)/;
+  const message = error.split("\n").map((line) => line.trim()).find((line) => line && !gitLines.test(line));
+  return `${name}: done, but a git hook failed: ${message ?? "no message"}`;
+};
+
+/**
+ * A name as it goes into a command printed for the user to paste: as it is when it is plain,
+ * else in single quotes (a ' inside doubled), so PowerShell and other shells don't read $, ;,
+ * & or ( in a branch name.
+ */
+const quoteName = (name: string) => (/^[A-Za-z0-9._/~^:+=-]+$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`);
 
 /** The repositories this review covers: the one the folder is in, and any inside the folder. */
 function findRepositories(folder: string): { root: string; repos: string[] } {
@@ -160,25 +192,44 @@ function listWorktreeFolders(repo: string): string[] {
  * there is none, it is made next to the main one as <repo>-<name>, at the commit checked out
  * there, and kept after the review.
  */
-function findOrMakeWorktree(repo: string, name: string, notes: string[]): string {
+function findWorktree(repo: string, name: string): { folder: string; exists: boolean } {
   const folders = listWorktreeFolders(repo);
   const main = folders[0] ?? repo;
   const fullName = `${path.basename(main)}-${name}`;
   const sameName = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
-  const wantedPath = path.isAbsolute(name) || /[\\/]/.test(name) ? path.resolve(name) : undefined;
-  const found = folders.find((folder) => wantedPath
+  const isPath = path.isAbsolute(name) || /[\\/]/.test(name) || name === "." || name === "..";
+  const wantedPath = isPath ? path.resolve(name) : undefined;
+  const matches = (folder: string) => wantedPath
     ? toComparablePath(folder) === toComparablePath(wantedPath)
-    : sameName(path.basename(folder), name) || sameName(path.basename(folder), fullName));
-  if (found) return found;
+    : sameName(path.basename(folder), name) || sameName(path.basename(folder), fullName);
+  // Git still lists a worktree whose folder was deleted by hand until it is pruned.
+  const found = folders.find((folder) => matches(folder) && fs.existsSync(folder));
+  if (found && toComparablePath(found) === toComparablePath(main)) {
+    throw new CompareError(`--worktree ${quoteName(name)} is the repository's main folder, ${main}. To review there, leave out --worktree.`);
+  }
+  if (found) return { folder: found, exists: true };
 
   const folder = wantedPath ?? path.join(path.dirname(main), fullName);
   if (fs.existsSync(folder) && fs.readdirSync(folder).length > 0) {
     throw new CompareError(`${folder} is not a worktree of this repository, and is not empty. Pick another name, or one of: ${folders.map((existing) => path.basename(existing)).join(", ")}.`);
   }
-  const made = runGit(repo, ["worktree", "add", "--detach", "--quiet", folder, "HEAD"]);
-  if (!made.ok) throw new CompareError(`Could not make the worktree ${folder}: ${made.error}`);
-  notes.push(`Made the worktree ${folder}. It stays after the review: set it up once (.env, install), and later reviews with --worktree ${name} reuse it.`);
-  return folder;
+  return { folder, exists: false };
+}
+
+/** Make the worktree findWorktree named, at the commit checked out in the repository, and keep it. */
+function makeWorktree(repo: string, name: string, folder: string, notes: string[]): void {
+  // A path git still has for a deleted worktree needs --force, as git itself says. Only that
+  // path: "git worktree prune" would also forget worktrees on a drive that is not plugged in.
+  const isListed = listWorktreeFolders(repo).some((existing) => toComparablePath(existing) === toComparablePath(folder));
+  const made = runGit(repo, ["worktree", "add", ...(isListed ? ["--force"] : []), "--detach", "--quiet", folder, "HEAD"]);
+  if (!made.ok) {
+    const top = fs.existsSync(folder) ? gitText(folder, ["rev-parse", "--show-toplevel"]) : undefined;
+    const isMade = top !== undefined && toComparablePath(path.resolve(top)) === toComparablePath(folder)
+      && listWorktreeFolders(repo).some((existing) => toComparablePath(existing) === toComparablePath(folder));
+    if (!isMade) throw new CompareError(`Could not make the worktree ${folder}: ${made.error}`);
+    notes.push(hookNote(path.basename(folder), made.error));
+  }
+  notes.push(`Made the worktree ${folder}. It stays after the review: set it up once (.env, install), and later reviews with --worktree ${quoteName(name)} reuse it.`);
 }
 
 function listChangedFiles(repo: string, fromCommit: string, toCommit: string): ComparedFile[] {
@@ -276,8 +327,12 @@ function planRepos(root: string, repos: string[], options: CompareOptions, notes
   return planned;
 }
 
-/** The git command that puts the review's branch in this repository's checkout, and a note when it does more. */
-function planSwitch(repo: string, ref: string): { args: string[]; note?: string } {
+/**
+ * The git command that puts the review's branch in this repository's checkout, and a note when it
+ * does more. Anything that is not a branch is checked out by its commit ID: a name like HEAD or
+ * HEAD~1 means another commit in another worktree.
+ */
+function planSwitch(repo: string, ref: string, commit: string): { args: string[]; note?: string } {
   const exists = (fullRef: string) => runGit(repo, ["show-ref", "--verify", "--quiet", fullRef]).ok;
   if (exists(`refs/heads/${ref}`)) return { args: ["switch", ref] };
   if (exists(`refs/remotes/${ref}`)) {
@@ -287,22 +342,22 @@ function planSwitch(repo: string, ref: string): { args: string[]; note?: string 
     if (sameCommit) return { args: ["switch", branch] };
     return { args: ["switch", "--detach", ref], note: `your branch ${branch} is not the same as ${ref}, so ${ref} is checked out without a branch` };
   }
-  return { args: ["switch", "--detach", ref] };
+  return { args: ["switch", "--detach", commit] };
 }
 
 function stashAdvice(dirty: { repo: PlannedRepo; files: string[] }[], options: CompareOptions): string {
-  const base = `agent-diff compare --source ${options.source}${options.destination ? ` --destination ${options.destination}` : ""}${options.merged ? " --merged" : ""}`;
-  const command = options.worktreeName === undefined ? base : `${base} --worktree ${options.worktreeName}`;
+  const base = `agent-diff compare --source ${quoteName(options.source)}${options.destination ? ` --destination ${quoteName(options.destination)}` : ""}${options.merged ? " --merged" : ""}`;
+  const command = options.worktreeName === undefined ? base : `${base} --worktree ${quoteName(options.worktreeName)}`;
   return [
     "These repositories have changes that are not committed, so their checkout can't be switched:",
     ...dirty.map(({ repo, files }) => `  ${repo.name}: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ", ..." : ""}`),
     "",
     "Put the changes aside with git stash, then run the same compare again:",
-    ...dirty.map(({ repo }) => `  git -C "${repo.folder}" stash push -m "before reviewing ${options.source}"`),
+    ...dirty.map(({ repo }) => `  git -C ${quoteName(repo.folder)} stash push -m ${quoteName(`before reviewing ${options.source}`)}`),
     `  ${command}`,
     "",
     "When the review is over (End Review switches each repository back), get them back with:",
-    ...dirty.map(({ repo }) => `  git -C "${repo.folder}" stash pop`),
+    ...dirty.map(({ repo }) => `  git -C ${quoteName(repo.folder)} stash pop`),
     "",
     "Or review in a separate copy, which leaves your checkout as it is:",
     `  ${base} --worktree`,
@@ -327,7 +382,7 @@ function switchInPlace(planned: PlannedRepo[], options: CompareOptions, notes: s
     }
     const previousHead = currentHead(plan.folder);
     // The merge preview is on no branch, so it is checked out by its ID.
-    let { args, note } = plan.comparison === "merged" ? { args: ["switch", "--detach", plan.checkoutCommit], note: undefined as string | undefined } : planSwitch(plan.folder, plan.source);
+    let { args, note } = plan.comparison === "merged" ? { args: ["switch", "--detach", plan.checkoutCommit], note: undefined as string | undefined } : planSwitch(plan.folder, plan.source, plan.checkoutCommit);
     let result = runGit(plan.folder, args);
     // Git puts a branch in one worktree at a time. Elsewhere, its commit is checked out without it.
     if (!result.ok && !args.includes("--detach") && /already (checked out|used by worktree)/i.test(result.error)) {
@@ -336,12 +391,19 @@ function switchInPlace(planned: PlannedRepo[], options: CompareOptions, notes: s
       result = runGit(plan.folder, args);
     }
     if (!result.ok) {
+      const now = currentHead(plan.folder);
+      if (now && (now.name !== previousHead?.name || now.isBranch !== previousHead?.isBranch)) {
+        notes.push(hookNote(plan.name, result.error));
+        result = { ...result, ok: true };
+      }
+    }
+    if (!result.ok) {
       const problems = switchBack({ mode: "in-place", repos: done } as Compare);
       throw new CompareError([
         `Could not switch ${plan.name} to ${plan.source}: ${result.error}`,
         ...(done.length > 0 ? [`Switched ${done.map((repo) => repo.name).join(", ")} back.`] : []),
         ...problems,
-        `If untracked files are in the way, put them aside with: git -C "${plan.folder}" stash push --include-untracked`,
+        `If untracked files are in the way, put them aside with: git -C ${quoteName(plan.folder)} stash push --include-untracked`,
         `Or review in a separate copy with --worktree.`,
       ].join("\n"));
     }
@@ -358,7 +420,7 @@ function switchInPlace(planned: PlannedRepo[], options: CompareOptions, notes: s
   return done;
 }
 
-function makeWorktrees(id: string, root: string, planned: PlannedRepo[]): { reviewRoot: string; repos: ReviewedRepo[] } {
+function makeWorktrees(id: string, root: string, planned: PlannedRepo[], notes: string[]): { reviewRoot: string; repos: ReviewedRepo[] } {
   const compareFolder = getCompareFolder(id);
   makePrivateFolder(compareFolder);
   // The folder name shows in Cursor's title bar, so it is the repository's or metarepo's name.
@@ -368,7 +430,12 @@ function makeWorktrees(id: string, root: string, planned: PlannedRepo[]): { revi
     for (const plan of planned) {
       const folder = plan.repo === root ? reviewRoot : path.join(reviewRoot, ...plan.name.split("/"));
       const result = runGit(plan.repo, ["worktree", "add", "--detach", "--quiet", folder, plan.checkoutCommit]);
-      if (!result.ok) throw new CompareError(`Could not make a copy of ${plan.name}: ${result.error}`);
+      if (!result.ok) {
+        if (gitText(folder, ["rev-parse", "HEAD"]) !== plan.checkoutCommit || !isInside(gitText(folder, ["rev-parse", "--show-toplevel"]) ?? "", folder)) {
+          throw new CompareError(`Could not make a copy of ${plan.name}: ${result.error}`);
+        }
+        notes.push(hookNote(plan.name, result.error));
+      }
       repos.push({ ...plan, folder });
     }
   } catch (error) {
@@ -387,11 +454,15 @@ export function removeLeftoverReviews(): string[] {
   const openFolders = listWindows().flatMap((window) => window.folders);
   const lines: string[] = [];
   for (const { folder, compare } of listCompares()) {
+    if (compare?.ended && isOpenInPlace(folder, compare)) {
+      lines.push(`The review of ${compare.source} was stopped while it switched branches. Switch them back with: agent-diff compare --end`);
+      continue;
+    }
     if (compare && !compare.ended) {
       if (compare.mode === "in-place") continue;
       if (openFolders.some((open) => isInside(compare.root, open))) continue;
       if (listReviewEdits(compare).length > 0) {
-        lines.push(`Kept the old review of ${compare.source}: it has changes of yours. End it with: agent-diff compare --end --force`);
+        lines.push(`Kept the old review of ${compare.source}: it has changes of yours. To delete them, run: agent-diff compare --end --force (this ends every open review, and deletes the changes made in their copies)`);
         continue;
       }
     }
@@ -419,32 +490,64 @@ export async function startCompare(options: CompareOptions, cursorApp: () => Cur
     throw new CompareError([...missing, `Nothing to review. If the branch is only on the server, run "git fetch" first.`].join("\n"));
   }
 
+  const toMake: PlannedRepo[] = [];
   if (options.worktreeName !== undefined) {
-    for (const plan of planned) plan.folder = findOrMakeWorktree(plan.repo, options.worktreeName, notes);
+    // Only found here: a run the checks below refuse leaves no new worktree behind.
+    for (const plan of planned) {
+      const { folder, exists } = findWorktree(plan.repo, options.worktreeName);
+      plan.folder = folder;
+      if (!exists) toMake.push(plan);
+    }
   }
 
   if (!useCopy) {
-    const busy = listCompares().map(({ compare }) => compare)
-      .filter((compare): compare is Compare => Boolean(compare) && !compare!.ended && compare!.mode === "in-place")
+    const busy = listCompares().filter(({ folder, compare }) => isOpenInPlace(folder, compare)).map(({ compare }) => compare!)
       .find((compare) => compare.repos.some((repo) => planned.some((plan) => toComparablePath(plan.folder) === toComparablePath(repo.folder))));
     if (busy) {
       throw new CompareError(`${busy.repos.map((repo) => repo.name).join(", ")} is already in the review of ${busy.source}. End it first (agent-diff compare --end), or add --worktree.`);
     }
+    // One review per window: another review of this same folder (other repositories of a
+    // metarepo) would have nowhere to show.
+    const reviewRoot = options.worktreeName !== undefined ? planned[0]?.folder : root;
+    const sameFolder = reviewRoot && listCompares().filter(({ folder, compare }) => isOpenInPlace(folder, compare)).map(({ compare }) => compare!)
+      .find((compare) => toComparablePath(compare.root) === toComparablePath(reviewRoot));
+    if (sameFolder) {
+      throw new CompareError(`${reviewRoot} already shows the review of ${sameFolder.source}. End it first (agent-diff compare --end), or add --worktree.`);
+    }
   }
+  for (const plan of toMake) makeWorktree(plan.repo, options.worktreeName!, plan.folder, notes);
 
   const id = crypto.randomBytes(4).toString("hex");
   let compare: Compare;
   if (useCopy) {
-    const { reviewRoot, repos } = makeWorktrees(id, root, planned);
+    const { reviewRoot, repos } = makeWorktrees(id, root, planned, notes);
     compare = { id, mode: "worktree", root: reviewRoot, source: options.source, destination: options.destination, repos, viewed: [], createdAt: Date.now() };
   } else {
-    const repos = switchInPlace(planned, options, notes);
-    makePrivateFolder(getCompareFolder(id));
     // In a named worktree, the review's folder is that worktree (one repository only).
-    const reviewRoot = options.worktreeName !== undefined ? repos[0].folder : root;
-    compare = { id, mode: "in-place", root: reviewRoot, source: options.source, destination: options.destination, repos, viewed: [], createdAt: Date.now() };
+    const reviewRoot = options.worktreeName !== undefined ? planned[0].folder : root;
+    const start = { id, mode: "in-place" as const, root: reviewRoot, source: options.source, destination: options.destination, viewed: [], createdAt: Date.now() };
+    // Saved before switching, so "--end" can switch back whatever got done (see SWITCHING_FILE).
+    const compareFolder = getCompareFolder(id);
+    makePrivateFolder(compareFolder);
+    fs.writeFileSync(path.join(compareFolder, SWITCHING_FILE), "");
+    const pending: Compare = {
+      ...start,
+      repos: planned.map((plan) => ({ ...plan, previousHead: gitText(plan.folder, ["rev-parse", "HEAD"]) !== plan.checkoutCommit ? currentHead(plan.folder) : undefined })),
+      ended: true,
+    };
+    saveCompare(pending);
+    let repos: ReviewedRepo[];
+    try {
+      repos = switchInPlace(planned, options, notes);
+    } catch (error) {
+      // switchInPlace switched back what it did. If anything is still off, keep the review for "--end".
+      if (switchBack(pending).length === 0) removeCompare(compareFolder, pending);
+      throw error;
+    }
+    compare = { ...start, repos };
   }
   saveCompare(compare);
+  fs.rmSync(path.join(getCompareFolder(id), SWITCHING_FILE), { force: true });
 
   const total = compare.repos.reduce((sum, repo) => sum + repo.files.length, 0);
   const where = compare.mode === "worktree" ? " in a separate copy" : options.worktreeName !== undefined ? ` in the worktree ${compare.root}` : "";
@@ -463,9 +566,19 @@ export async function startCompare(options: CompareOptions, cursorApp: () => Cur
   }
   for (const repo of compare.repos) {
     if (repo.conflicts.length === 0) continue;
-    lines.push(repo.comparison === "merged"
-      ? `  ${repo.name}: the merge conflicts in ${repo.conflicts.join(", ")}. Those files show git's conflict markers.`
-      : `  warning: merging ${repo.sourceLabel} into ${repo.destinationLabel} in ${repo.name} would conflict in ${repo.conflicts.join(", ")}.`);
+    if (repo.comparison !== "merged") {
+      lines.push(`  warning: merging ${repo.sourceLabel} into ${repo.destinationLabel} in ${repo.name} would conflict in ${repo.conflicts.join(", ")}.`);
+      continue;
+    }
+    // A file deleted on one side or a binary file can't hold markers: git keeps the destination's
+    // version, so the file is the same as the destination's and is not in the review.
+    const shown = repo.conflicts.filter((file) => repo.files.some((changed) => changed.path === file));
+    const hidden = repo.conflicts.filter((file) => !shown.includes(file));
+    if (shown.length > 0) lines.push(`  ${repo.name}: the merge conflicts in ${shown.join(", ")}. Those files show git's conflict markers.`);
+    if (hidden.length > 0) {
+      const what = shown.length > 0 ? `${hidden.join(", ")} also conflict` : `the merge conflicts in ${hidden.join(", ")}`;
+      lines.push(`  ${repo.name}: ${what}, but they can't hold conflict markers: the merge keeps ${repo.destinationLabel}'s version, so they don't show in the review.`);
+    }
   }
   lines.push(await showReview(compare, root, cursorApp));
   lines.push('End the review with "Agent Diff: End Review" in Cursor, or: agent-diff compare --end');
@@ -481,7 +594,7 @@ async function showReview(compare: Compare, root: string, cursorApp: () => Curso
   const windows = listWindows();
   const problems: string[] = [];
   if (compare.mode === "in-place") {
-    const showing = findWindowForFile(compare.root, windows);
+    const showing = findReviewWindow(compare, windows);
     if (showing) {
       try {
         await callWindow(showing, "startReview", { path: getCompareFolder(compare.id) });
@@ -509,6 +622,18 @@ async function showReview(compare: Compare, root: string, cursorApp: () => Curso
   }
 }
 
+/**
+ * The window that shows an in-place review: the one with exactly the folder it was first shown
+ * in open, else the one whose open folder holds the review's folder most closely.
+ */
+function findReviewWindow(compare: Compare, windows: WindowInfo[]): WindowInfo | undefined {
+  const windowFolder = compare.windowFolder;
+  const exact = windowFolder
+    ? windows.find((window) => window.folders.some((folder) => toComparablePath(folder) === toComparablePath(windowFolder)))
+    : undefined;
+  return exact ?? findWindowForFile(compare.root, windows);
+}
+
 /** End every open review. */
 export async function endCompares(force: boolean): Promise<string[]> {
   const compares = listCompares();
@@ -524,20 +649,64 @@ export async function endCompares(force: boolean): Promise<string[]> {
     const edits = compare.ended ? [] : listReviewEdits(compare);
     if (edits.length > 0 && !force) {
       lines.push(compare.mode === "in-place"
-        ? `Kept ${name}: ${edits.join(", ")} have changes that are not committed. Commit or stash them, or add --force to switch back anyway (git keeps the changes when it can).`
+        ? `Kept ${name}: ${edits.join(", ")} ${edits.length === 1 ? "has" : "have"} changes that are not committed. Commit or stash them, or add --force to switch back anyway (git keeps the changes when it can).`
         : `Kept ${name}: you changed ${edits.join(", ")} in it. Add --force to delete those changes too.`);
       continue;
     }
-    saveCompare({ ...compare, ended: true });
+    const keptUnsaved = (unsaved: string[]) => `Kept ${name}: ${unsaved.join(", ")} ${unsaved.length === 1 ? "has" : "have"} typing that is not saved in Cursor. Save it, or add --force to throw it away.`;
     if (compare.mode === "in-place") {
       // The window stops showing the review first, so switching branches doesn't look like edits.
-      const window = findWindowForFile(compare.root, listWindows());
-      if (window) await callWindow(window, "endReview", { path: folder }).catch(() => {});
+      // No answer (the window closed, or is slow) doesn't keep the review: it must stay endable.
+      const window = findReviewWindow(compare, listWindows());
+      const answer = window ? await callWindow<EndAnswer>(window, "endReview", { path: folder, force }).catch(() => undefined) : undefined;
+      if (answer?.ended === false) {
+        lines.push(keptUnsaved(answer.unsaved ?? []));
+        continue;
+      }
+      saveCompare({ ...(readCompare(folder) ?? compare), ended: true });
       const problems = switchBack(compare);
-      for (const problem of problems) lines.push(`warning: ${problem}`);
+      const isBack = (repo: ReviewedRepo) => {
+        const now = currentHead(repo.folder);
+        return !repo.previousHead || !fs.existsSync(repo.folder) || (now?.isBranch === repo.previousHead.isBranch && now.name === repo.previousHead.name);
+      };
+      // A retry can only help when what the repository was on still exists (a branch deleted
+      // during the review, or one with no commits yet, never comes back), and not with --force.
+      const canRetry = (repo: ReviewedRepo) => !force && runGit(repo.folder, ["rev-parse", "--verify", "--quiet",
+        repo.previousHead!.isBranch ? `refs/heads/${repo.previousHead!.name}` : `${repo.previousHead!.name}^{commit}`]).ok;
+      const notBack = problems.length > 0 ? compare.repos.filter((repo) => !isBack(repo)) : [];
+      if (!notBack.some(canRetry)) {
+        for (const problem of problems) lines.push(`warning: ${problem}`);
+        for (const repo of notBack) {
+          const now = currentHead(repo.folder);
+          const why = force ? "" : ` (${repo.previousHead!.name} no longer exists)`;
+          lines.push(`warning: ${repo.name} is left on ${now?.name ?? "the review's commit"}${why}. Switch it yourself to where you want it.`);
+        }
+      } else {
+        // Keep the review, so "--end" can switch back once the user has cleared the way. The
+        // repositories that did switch back have nothing left to do.
+        const repos = compare.repos.map((repo) => (isBack(repo) ? { ...repo, previousHead: undefined } : repo));
+        saveCompare({ ...(readCompare(folder) ?? compare), repos, ended: false });
+        fs.rmSync(path.join(folder, SWITCHING_FILE), { force: true });
+        lines.push(`Kept ${name}: some repositories could not switch back.`);
+        for (const problem of problems) lines.push(`  ${problem}`);
+        lines.push("Commit or stash what is in the way (git stash push --include-untracked), then run again: agent-diff compare --end");
+        lines.push("Or end it and leave them where they are: agent-diff compare --end --force (this ends every open review, without asking)");
+        continue;
+      }
     } else {
-      const closeProblem = await closeReviewWindow(compare);
+      const { problem: closeProblem, unsaved } = await closeReviewWindow(compare, force);
+      if (unsaved) {
+        lines.push(keptUnsaved(unsaved));
+        continue;
+      }
       if (closeProblem) {
+        // A window that closed has marked it ended itself, and its helper may be deleting the
+        // folder by now: only a review the window didn't take is marked here.
+        try {
+          saveCompare({ ...(readCompare(folder) ?? compare), ended: true });
+        } catch {
+          // The folder is gone already.
+        }
         lines.push(`warning: ${closeProblem} Its copy is deleted on the next compare.`);
         continue;
       }
@@ -548,14 +717,27 @@ export async function endCompares(force: boolean): Promise<string[]> {
   return lines;
 }
 
-async function closeReviewWindow(compare: Compare): Promise<string | undefined> {
+/** What a window answers to "endReview" and "closeWindow". An older window leaves these out, which means it went ahead. */
+interface EndAnswer {
+  ended?: boolean;
+  closed?: boolean;
+  /** The files with unsaved typing, when it did not go ahead because of them. */
+  unsaved?: string[];
+}
+
+/**
+ * Close the window of a review in a copy. `unsaved` is set when the window stayed open because
+ * of typing that is not saved (only without `force`), `problem` when it could not be closed.
+ */
+async function closeReviewWindow(compare: Compare, force: boolean): Promise<{ problem?: string; unsaved?: string[] }> {
   const isOpen = () => listWindows().find((window) => window.folders.some((folder) => toComparablePath(folder) === toComparablePath(compare.root)));
   const window = isOpen();
-  if (!window) return undefined;
+  if (!window) return {};
   try {
-    await callWindow(window, "closeWindow");
+    const answer = await callWindow<EndAnswer | undefined>(window, "closeWindow", { force });
+    if (answer?.closed === false) return { unsaved: answer.unsaved ?? [] };
   } catch (error) {
-    return `could not close the review window (${error instanceof Error ? error.message : error}).`;
+    return { problem: `could not close the review window (${error instanceof Error ? error.message : error}).` };
   }
   const giveUpAt = Date.now() + CLOSE_TIMEOUT_MS;
   while (Date.now() < giveUpAt) {
@@ -564,16 +746,17 @@ async function closeReviewWindow(compare: Compare): Promise<string | undefined> 
     if (!isOpen()) {
       // Give Cursor a moment to let go of the files.
       await new Promise((resolve) => setTimeout(resolve, 1000));
-      return undefined;
+      return {};
     }
   }
-  return "the review window did not close.";
+  return { problem: "the review window did not close." };
 }
 
 export function describeReviews(): string[] {
   return listCompares().map(({ folder, compare }) => {
     if (!compare) return `  (from an older version, delete with agent-diff compare --end) ${folder}`;
     const how = compare.mode === "in-place" ? "in place" : "separate copy";
-    return `  ${compare.source} (${how}${compare.ended ? ", ended" : ""}): ${compare.repos.map((repo) => repo.name).join(", ")} in ${compare.root}`;
+    const state = compare.ended ? (isOpenInPlace(folder, compare) ? ", stopped while switching branches" : ", ended") : "";
+    return `  ${compare.source} (${how}${state}): ${compare.repos.map((repo) => repo.name).join(", ")} in ${compare.root}`;
   });
 }

@@ -79,7 +79,8 @@ export function findWindowForFile(filePath: string, windows: WindowInfo[]): Wind
   return best?.window;
 }
 
-type RequestFields = Pick<WindowRequest, "path" | "original" | "open">;
+/** `force`, for "endReview" and "closeWindow": go on even when files have unsaved typing, which is thrown away. */
+type RequestFields = Pick<WindowRequest, "path" | "original" | "open"> & { force?: boolean };
 
 /** Write a request to the window's folder and wait for its answer. */
 export async function callWindow<T>(window: WindowInfo, type: RequestType, fields: RequestFields = {}): Promise<T> {

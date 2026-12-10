@@ -19,7 +19,7 @@ export const PATCH_COMMANDS = {
   clear: "_agentDiff.clear",
   list: "_agentDiff.list",
   health: "_agentDiff.health",
-  /** Hides the Keep / Undo buttons while the active editor shows a branch review file. */
+  /** Tells the diff code the active editor's file, so it hides Keep / Undo while that file shows a branch review diff. */
   reviewActive: "_agentDiff.reviewActive",
   /** Removes every branch review diff from the window, or only the given diff IDs. */
   clearReview: "_agentDiff.clearReview",
@@ -145,6 +145,25 @@ export interface WindowRequest {
   original?: string | null;
   /** For "show": open the file in an editor tab without taking focus. */
   open?: boolean;
+  /**
+   * For "endReview" and "closeWindow": go on even when files have unsaved changes, and throw
+   * those changes away. Without it, such files stop the request (see EndReviewResult).
+   */
+  force?: boolean;
+}
+
+/** The answer to "endReview". `ended: false`: nothing changed, because of the unsaved files listed. */
+export interface EndReviewResult {
+  ended: boolean;
+  /** Files with unsaved changes in the review's repositories (absolute paths). */
+  unsaved?: string[];
+}
+
+/** The answer to "closeWindow". `closed: false`: nothing changed, because of the unsaved files listed. */
+export interface CloseWindowResult {
+  closed: boolean;
+  /** Files with unsaved changes in the window (absolute paths, or a name like "Untitled-1"). */
+  unsaved?: string[];
 }
 
 export type WindowResponse =
@@ -155,6 +174,11 @@ export interface ShowResult {
   diffId: string | null;
   /** `false` when the file is back to its original text, so nothing is shown. */
   changed: boolean;
+  /**
+   * For a branch review diff: the file shows an agent diff that waits for Keep or Undo, so the
+   * review diff is not shown. The review shows it once the agent diff is done.
+   */
+  waitsForAgentDiff?: boolean;
 }
 
 export interface DiffInfo {
@@ -169,8 +193,10 @@ export interface DiffInfo {
 /** A diff this tool shows for an agent, with its current text from before. */
 export interface DiffOriginal {
   path: string;
-  /** Lines joined with "\n". */
+  /** Lines joined with "\n". Empty for a branch review diff. */
   original: string;
+  /** `true`: a branch review diff, listed only so the file's agent snapshot is not taken for done. */
+  isReview?: boolean;
 }
 
 export interface WindowStatus {

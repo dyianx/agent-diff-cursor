@@ -383,7 +383,10 @@ async function main(): Promise<number> {
       return 0;
     case "compare": {
       if (options.end) {
-        for (const line of await endCompares(options.force)) console.log(line);
+        const endLines = await endCompares(options.force);
+        for (const line of endLines) console.log(line);
+        // A review that was kept (not ended) is a failure for scripts that run --end.
+        if (endLines.some((line) => line.startsWith("Kept "))) return 1;
         return 0;
       }
       if (!options.source) throw new UsageError("compare needs --source <branch>, or --end.");
