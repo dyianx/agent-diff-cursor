@@ -56,7 +56,7 @@ const ROW_SCHEME = "agent-diff-review-row";
 /** Each change kind's icon and colour (the colours are in extension/package.json). */
 const KIND_LOOKS = {
   added: { icon: "diff-added", color: "agentDiff.addedFile" },
-  changed: { icon: "diff-modified", color: "agentDiff.changedFile" },
+  changed: { icon: "edit", color: "agentDiff.changedFile" },
   deleted: { icon: "diff-removed", color: "agentDiff.deletedFile" },
   renamed: { icon: "diff-renamed", color: "agentDiff.renamedFile" },
 } as const;
