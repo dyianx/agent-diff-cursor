@@ -8,9 +8,10 @@ that can run a command.
 It uses Cursor's own inline diff code, so the buttons, keyboard shortcuts (Ctrl+N, Ctrl+Shift+Y,
 Ctrl+Enter), Ctrl+Z and "Review next file" all work as they do for Cursor's agent.
 
-![An agent's edit to cart.ts shown in Cursor: removed lines in red, added lines in green, Undo and Keep buttons on a hunk, and Undo File and Keep File at the top](docs/inline-diff.png)
+![An agent's edit to cart.ts shown in Cursor: removed lines in red, added lines in green, Undo and Keep buttons on a hunk, Undo File and Keep File at the top, and the Agent Changes panel listing the three files the agent changed or created](docs/agent-changes.png)
 
-It can also show a whole branch as inline diffs, to review it like a pull request.
+It can also show a whole branch as inline diffs, to review it like a pull request
+([Reviewing a branch](#reviewing-a-branch)).
 
 The npm package is `agent-diff-cursor`; the command it installs is `agent-diff`.
 
@@ -173,6 +174,8 @@ from the main branch (`git merge-base`). Changes made on the main branch since t
 3. Each changed file shows as inline diffs. Added files are all green; deleted files open as an
    empty page with all their lines in red. A renamed file is compared with its old name, so only
    what changed besides the move shows.
+
+![A review of the branch feature/discounts in Cursor: the Review panel lists two changed files, an added one, a deleted one and a renamed one, each with its icon, and cart.ts shows its changes as inline diffs without Keep or Undo](docs/review.png)
 
 `--destination <branch>` compares with another branch instead of the main branch (`origin/HEAD`,
 then `main` or `master`). A remote branch such as `origin/feature` works too; with no local
