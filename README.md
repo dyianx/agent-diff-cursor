@@ -156,20 +156,36 @@ does: each changed file shows red and green lines against the commit where `feat
 from the main branch (`git merge-base`). Changes made on the main branch since then don't show.
 
 1. It switches your checkout to `feature`, so the files you review are the ones you can run,
-   test and search. If you have uncommitted changes, it stops and prints the commands to put them
-   aside (`git stash push`), to run the review again, and to get them back (`git stash pop`)
-   afterwards. Or use `--worktree` (below).
+   test and search. If `feature` is already checked out, nothing is switched, and your
+   uncommitted changes stay (they show in the diffs too). Otherwise, if you have uncommitted
+   changes, it stops and prints the commands to put them aside (`git stash push`), to run the
+   review again, and to get them back (`git stash pop`) afterwards. Or use `--worktree` (below).
 2. The Cursor window that has the folder open shows the review. Nothing new opens.
 3. Each changed file shows as inline diffs. Added files are all green; deleted files open as an
    empty page with all their lines in red.
 
 `--destination <branch>` compares with another branch instead of the main branch (`origin/HEAD`,
-then `main` or `master`). Any git name works for `--source` and `--destination`: a branch, a tag,
-a commit, or a remote branch such as `origin/feature`. A remote branch with no local branch gets
-one, like `git switch` does. It doesn't fetch; run `git fetch` first if you need the latest.
+then `main` or `master`). A remote branch such as `origin/feature` works too; with no local
+branch it gets one, like `git switch` does. It doesn't fetch; run `git fetch` first if you need
+the latest.
 
 If the merge into the destination would have conflicts, it lists the files as a warning. The
 review still opens.
+
+**Commits.** A commit ID, a tag or `HEAD` works on either side, for example
+`--source HEAD --destination 4f2a9c1`. Then the two are compared directly, whichever is older,
+not from where they split off. A commit shows as its short ID and the first line of its message:
+`HEAD 8b25a1a "Feature X" -> 402fbf7 "First version"`.
+
+**`--merged`: the result of merging.** A pull request page shows your branch, but what lands in
+the destination is the merge. `--merged` reviews that instead: git merges the source into the
+destination without touching any branch (`git merge-tree`), puts the result in a commit that is
+on no branch, and the review checks that out. Each file shows against the destination, so the
+diffs list what the merge adds, while the files around them include everything the destination
+got since the branch split off. Run and test it to see whether the branch still works after
+merging. Files the merge conflicts in keep git's conflict markers (`<<<<<<< main` ...
+`>>>>>>> feature`), and the command lists them. Edits made during a `--merged` review are on no
+branch. Needs git 2.38 or newer.
 
 **Moving around.** Cursor's own controls stay:
 
@@ -214,7 +230,7 @@ files in them).
 | `clear [<file>...]` | Stop showing this tool's diffs and forget the snapshots. No file means all of them. |
 | `list` | List the inline diffs in each open Cursor window, marked "this tool", "review" or "Cursor". |
 | `status` | Show whether Cursor is patched, which windows are reachable, and the open branch reviews. |
-| `compare --source <ref> [--destination <ref>] [--worktree]` | Review a branch as inline diffs, like a pull request. In a folder of several repositories, reviews every one that has the branch. |
+| `compare --source <ref> [--destination <ref>] [--merged] [--worktree]` | Review a branch as inline diffs, like a pull request, or one commit against another. `--merged` reviews the result of merging. In a folder of several repositories, reviews every one that has the branch. |
 | `compare --end [--force]` | End the open branch reviews: switch the branches back, or close and delete the copies. |
 | `install`, `setup`, `uninstall` | See [Install](#install), [Configure](#configure) and [Uninstall](#uninstall). |
 
@@ -281,8 +297,10 @@ What it does not do:
 - It writes nothing into your project's files, apart from the agent settings above when you
   choose a one-project setup. Review copies live in the data folder.
 - It does not change your branches, except for `compare` without `--worktree`: that switches
-  your checkout to the reviewed branch (never with uncommitted changes), may make a local branch
-  for a remote one, and switches back when the review ends. With `--worktree` it makes its copies
+  your checkout to the reviewed branch or commit (never with uncommitted changes), may make a
+  local branch for a remote one, and switches back when the review ends. A `--merged` review
+  adds one commit to the repository that is on no branch; git deletes it on its own some time
+  after the review ends. With `--worktree` it makes its copies
   with `git worktree add`, which ending the review removes again.
 
 Clean-up:

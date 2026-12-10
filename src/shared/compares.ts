@@ -1,6 +1,9 @@
-// Branch reviews ("agent-diff compare"). Like a pull request page, a review shows each changed
-// file as inline diffs against the point where the branch split off from the destination (the
-// merge base).
+// Branch reviews ("agent-diff compare"). Each changed file shows as inline diffs. What it is
+// compared with depends on what was named (see Comparison):
+//   two branches   like a pull request page: the branch against where it split off from the
+//                  destination (the merge base)
+//   a commit       (an ID, a tag or HEAD) on either side: the two compared directly
+//   --merged       the result of merging the source into the destination, against the destination
 //
 // A review covers one repository, or several when it is started in a folder that holds many
 // (a "metarepo"): every repository there that has the branch joins the same review.
@@ -24,6 +27,13 @@ const COMPARE_FILE_NAME = "compare.json";
 
 export type ChangeKind = "added" | "changed" | "deleted";
 export type ReviewMode = "in-place" | "worktree";
+/**
+ * merge-base  two branches: the source against where it split off from the destination
+ * direct      a commit on either side: the source against the destination itself
+ * merged      --merged: a commit holding the merge of the source into the destination, against
+ *             the destination. Files that would conflict keep git's conflict markers.
+ */
+export type Comparison = "merge-base" | "direct" | "merged";
 
 export interface ComparedFile {
   /** Relative to the repository, with "/" between folders, as git writes it. */
@@ -41,15 +51,38 @@ export interface ReviewedRepo {
   /** The names used in this repository, e.g. "feature-x" or "origin/feature-x", and "origin/main". */
   source: string;
   destination: string;
+  /** How to show them: the name for a branch, the short ID and first message line for a commit. */
+  sourceLabel: string;
+  destinationLabel: string;
   sourceCommit: string;
   destinationCommit: string;
-  /** Where the branch split off from the destination: the "before" side of every diff. */
+  comparison: Comparison;
+  /** The "before" side of every diff: the merge base, or the destination itself. */
   baseCommit: string;
-  /** In place: what the checkout was on before the review, to switch back to. */
+  /** What the review checks out: the source, or with --merged the merge preview commit. */
+  checkoutCommit: string;
+  /**
+   * In place: what the checkout was on before the review, to switch back to. Missing when the
+   * source was already checked out, so nothing was switched.
+   */
   previousHead?: { name: string; isBranch: boolean };
   files: ComparedFile[];
-  /** Files that would conflict if the branch were merged now. Only a warning. */
+  /** Files that conflict when the source is merged into the destination. With --merged they hold git's conflict markers. */
   conflicts: string[];
+}
+
+/** "feature -> main", or "feature merged into main" for a merge preview. */
+export function describeSides(repo: ReviewedRepo): string {
+  return repo.comparison === "merged"
+    ? `${repo.sourceLabel} merged into ${repo.destinationLabel}`
+    : `${repo.sourceLabel} -> ${repo.destinationLabel}`;
+}
+
+/** What the diffs are against, in a few words. */
+export function describeComparison(repo: ReviewedRepo): string {
+  if (repo.comparison === "merged") return `the result of merging it, compared with ${repo.destinationLabel}`;
+  if (repo.comparison === "direct") return `compared directly with ${repo.destinationLabel}`;
+  return `compared with where it split off from ${repo.destinationLabel}`;
 }
 
 export interface Compare {
@@ -160,12 +193,14 @@ export function currentHead(folder: string): { name: string; isBranch: boolean }
 
 /**
  * Files changed during the review, as "<repo name>/<path>". In place these are the uncommitted
- * changes in each repository. In a worktree, everything that differs from the branch.
+ * changes in each repository the review switched (the others aren't switched back, so their
+ * changes are not in the way). In a worktree, everything that differs from the branch.
  */
 export function listReviewEdits(compare: Compare): string[] {
   const edits: string[] = [];
   for (const repo of compare.repos) {
     if (!fs.existsSync(repo.folder)) continue;
+    if (compare.mode === "in-place" && !repo.previousHead) continue;
     const changed = compare.mode === "in-place"
       ? listUncommitted(repo.folder)
       : [

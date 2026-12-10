@@ -1,5 +1,6 @@
-// "agent-diff compare --source <branch> [--destination <branch>] [--worktree]": review a branch
-// like a pull request. See src/shared/compares.ts for how a review is kept.
+// "agent-diff compare --source <ref> [--destination <ref>] [--merged] [--worktree]": review a
+// branch like a pull request, or one commit against another. See src/shared/compares.ts for what
+// is compared with what, and how a review is kept.
 //
 // Run in a repository, it reviews that repository. Run in a folder that holds several
 // repositories (a "metarepo"), it reviews every repository there that has the branch, together.
@@ -11,8 +12,10 @@ import {
   ChangeKind,
   Compare,
   ComparedFile,
+  Comparison,
   ReviewedRepo,
   currentHead,
+  describeSides,
   getCompareFolder,
   gitText,
   isInside,
@@ -39,7 +42,14 @@ export interface CompareOptions {
   source: string;
   destination?: string;
   worktree: boolean;
+  /** Review the result of merging the source into the destination. */
+  merged: boolean;
 }
+
+/** Git user for the merge preview commit, which is never on any branch. */
+const PREVIEW_AUTHOR = ["-c", "user.name=agent-diff", "-c", "user.email=agent-diff@localhost"];
+/** How much of a commit's first message line its label shows. */
+const SUBJECT_LENGTH = 50;
 
 /** A repository that has the branch, with everything worked out but not yet switched or copied. */
 type PlannedRepo = Omit<ReviewedRepo, "folder" | "previousHead">;
@@ -90,6 +100,41 @@ function findMainBranch(repo: string): { ref: string; commit: string } | undefin
   return undefined;
 }
 
+/** A local or remote branch, as opposed to a commit ID, a tag or HEAD. */
+function isBranch(repo: string, ref: string): boolean {
+  return ["refs/heads/", "refs/remotes/"].some((prefix) => runGit(repo, ["show-ref", "--verify", "--quiet", `${prefix}${ref}`]).ok);
+}
+
+/** A branch by its name; a commit by its short ID and first message line, after the name typed (HEAD, a tag) if that was not the ID. */
+function labelOf(repo: string, ref: string, commit: string, refIsBranch: boolean): string {
+  if (refIsBranch) return ref;
+  const shortId = gitText(repo, ["rev-parse", "--short", commit]) ?? commit.slice(0, 7);
+  let subject = gitText(repo, ["log", "-1", "--format=%s", commit]) ?? "";
+  if (subject.length > SUBJECT_LENGTH) subject = `${subject.slice(0, SUBJECT_LENGTH - 3)}...`;
+  const named = commit.startsWith(ref.toLowerCase()) ? shortId : `${ref} ${shortId}`;
+  return subject ? `${named} "${subject}"` : named;
+}
+
+/**
+ * The merge of the source into the destination, made without touching any checkout or branch:
+ * git merge-tree builds the merged files, and commit-tree puts them in a commit with both as
+ * parents. Files that conflict keep git's conflict markers, as a real merge would leave them.
+ */
+function makeMergePreview(repo: string, name: string, destination: { ref: string; commit: string }, source: { ref: string; commit: string }): { commit: string; conflicts: string[] } {
+  // By name, so the conflict markers say "<<<<<<< main" and ">>>>>>> feature", not commit IDs.
+  const merge = runGit(repo, ["merge-tree", "--write-tree", "--name-only", "--no-messages", destination.ref, source.ref]);
+  // 0: merged cleanly. 1: merged with conflicts. Anything else: git before 2.38, or an error.
+  if (merge.status !== 0 && merge.status !== 1) {
+    throw new CompareError(`${name}: git could not build the merge preview (--merged needs git 2.38 or newer): ${merge.error.split("\n")[0]}`);
+  }
+  const [tree, ...names] = merge.output.toString("utf8").split("\n").map((line) => line.trim());
+  const conflicts = merge.status === 1 ? [...new Set(names.filter(Boolean))] : [];
+  const message = `agent-diff merge preview: ${source.ref} into ${destination.ref}`;
+  const commit = gitText(repo, [...PREVIEW_AUTHOR, "commit-tree", tree, "-p", destination.commit, "-p", source.commit, "-m", message]);
+  if (!commit) throw new CompareError(`${name}: git could not make the merge preview commit.`);
+  return { commit, conflicts };
+}
+
 function listChangedFiles(repo: string, fromCommit: string, toCommit: string): ComparedFile[] {
   // Without rename detection a moved file shows as deleted and added, so both sides can be read.
   const output = runGit(repo, ["diff", "--name-status", "--no-renames", "-z", fromCommit, toCommit]);
@@ -115,24 +160,54 @@ function planRepos(root: string, repos: string[], options: CompareOptions, notes
     const name = repo === root ? path.basename(root) : path.relative(root, repo).split(path.sep).join("/");
     const source = findRef(repo, options.source);
     if (!source) {
-      if (repos.length > 1) notes.push(`Left out ${name}: no branch ${options.source}.`);
+      if (repos.length > 1) notes.push(`Left out ${name}: no branch or commit ${options.source}.`);
       continue;
     }
     let destination = options.destination ? findRef(repo, options.destination) : undefined;
-    if (options.destination && !destination) notes.push(`${name} has no branch ${options.destination}; using its main branch.`);
+    if (options.destination && !destination) notes.push(`${name} has no branch or commit ${options.destination}; using its main branch.`);
     destination ??= findMainBranch(repo);
     if (!destination) {
       notes.push(`Left out ${name}: it has no main branch to compare with. Pass --destination <branch>.`);
       continue;
     }
-    const baseCommit = gitText(repo, ["merge-base", destination.commit, source.commit]);
-    if (!baseCommit) {
-      notes.push(`Left out ${name}: ${source.ref} and ${destination.ref} have no commit in common.`);
-      continue;
+    const sourceIsBranch = isBranch(repo, source.ref);
+    const destinationIsBranch = isBranch(repo, destination.ref);
+    const sourceLabel = labelOf(repo, source.ref, source.commit, sourceIsBranch);
+    const destinationLabel = labelOf(repo, destination.ref, destination.commit, destinationIsBranch);
+
+    let comparison: Comparison;
+    let baseCommit: string;
+    let checkoutCommit = source.commit;
+    let conflicts: string[] = [];
+    if (options.merged) {
+      const preview = makeMergePreview(repo, name, destination, source);
+      comparison = "merged";
+      baseCommit = destination.commit;
+      checkoutCommit = preview.commit;
+      conflicts = preview.conflicts;
+    } else if (sourceIsBranch && destinationIsBranch) {
+      comparison = "merge-base";
+      const splitPoint = gitText(repo, ["merge-base", destination.commit, source.commit]);
+      if (!splitPoint) {
+        notes.push(`Left out ${name}: ${sourceLabel} and ${destinationLabel} have no commit in common.`);
+        continue;
+      }
+      baseCommit = splitPoint;
+      conflicts = findConflicts(repo, destination.commit, source.commit);
+    } else {
+      // A commit was named: compare exactly those two, whichever is older.
+      comparison = "direct";
+      baseCommit = destination.commit;
     }
-    const files = listChangedFiles(repo, baseCommit, source.commit);
+
+    const files = listChangedFiles(repo, baseCommit, checkoutCommit);
     if (files.length === 0) {
-      notes.push(`Left out ${name}: ${source.ref} has no changes that ${destination.ref} doesn't have.`);
+      const nothing = {
+        "merge-base": `${sourceLabel} has no changes that ${destinationLabel} doesn't have`,
+        direct: `${sourceLabel} and ${destinationLabel} have the same files`,
+        merged: `merging ${sourceLabel} into ${destinationLabel} changes nothing`,
+      }[comparison];
+      notes.push(`Left out ${name}: ${nothing}.`);
       continue;
     }
     planned.push({
@@ -140,11 +215,15 @@ function planRepos(root: string, repos: string[], options: CompareOptions, notes
       repo,
       source: source.ref,
       destination: destination.ref,
+      sourceLabel,
+      destinationLabel,
       sourceCommit: source.commit,
       destinationCommit: destination.commit,
+      comparison,
       baseCommit,
+      checkoutCommit,
       files,
-      conflicts: findConflicts(repo, destination.commit, source.commit),
+      conflicts,
     });
   }
   return planned;
@@ -165,9 +244,9 @@ function planSwitch(repo: string, ref: string): { args: string[]; note?: string 
 }
 
 function stashAdvice(dirty: { repo: PlannedRepo; files: string[] }[], options: CompareOptions): string {
-  const command = `agent-diff compare --source ${options.source}${options.destination ? ` --destination ${options.destination}` : ""}`;
+  const command = `agent-diff compare --source ${options.source}${options.destination ? ` --destination ${options.destination}` : ""}${options.merged ? " --merged" : ""}`;
   return [
-    "These repositories have changes that are not committed, so their branch can't be switched:",
+    "These repositories have changes that are not committed, so their checkout can't be switched:",
     ...dirty.map(({ repo, files }) => `  ${repo.name}: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ", ..." : ""}`),
     "",
     "Put the changes aside with git stash, then run the same compare again:",
@@ -182,15 +261,25 @@ function stashAdvice(dirty: { repo: PlannedRepo; files: string[] }[], options: C
   ].join("\n");
 }
 
-/** Switch each repository to the branch. On a failure, switch back the ones already done and stop. */
+/**
+ * Switch each repository to what the review shows. One that already has it checked out stays as
+ * it is, uncommitted changes and all. On a failure, switch back the ones already done and stop.
+ */
 function switchInPlace(planned: PlannedRepo[], options: CompareOptions, notes: string[]): ReviewedRepo[] {
-  const dirty = planned.map((repo) => ({ repo, files: listUncommitted(repo.repo) })).filter(({ files }) => files.length > 0);
+  const needsSwitch = (plan: PlannedRepo) => gitText(plan.repo, ["rev-parse", "HEAD"]) !== plan.checkoutCommit;
+  const toSwitch = new Set(planned.filter(needsSwitch));
+  const dirty = [...toSwitch].map((repo) => ({ repo, files: listUncommitted(repo.repo) })).filter(({ files }) => files.length > 0);
   if (dirty.length > 0) throw new CompareError(stashAdvice(dirty, options));
 
   const done: ReviewedRepo[] = [];
   for (const plan of planned) {
+    if (!toSwitch.has(plan)) {
+      done.push({ ...plan, folder: plan.repo });
+      continue;
+    }
     const previousHead = currentHead(plan.repo);
-    const { args, note } = planSwitch(plan.repo, plan.source);
+    // The merge preview is on no branch, so it is checked out by its ID.
+    const { args, note } = plan.comparison === "merged" ? { args: ["switch", "--detach", plan.checkoutCommit], note: undefined } : planSwitch(plan.repo, plan.source);
     const result = runGit(plan.repo, args);
     if (!result.ok) {
       const problems = switchBack({ mode: "in-place", repos: done } as Compare);
@@ -204,9 +293,13 @@ function switchInPlace(planned: PlannedRepo[], options: CompareOptions, notes: s
     }
     if (note) notes.push(`${plan.name}: ${note}.`);
     // A local branch can be ahead of or behind origin's; the review shows what is checked out.
-    const checkedOut = gitText(plan.repo, ["rev-parse", "HEAD"]) ?? plan.sourceCommit;
-    const files = checkedOut === plan.sourceCommit ? plan.files : listChangedFiles(plan.repo, plan.baseCommit, checkedOut);
-    done.push({ ...plan, sourceCommit: checkedOut, files, folder: plan.repo, previousHead });
+    const checkedOut = gitText(plan.repo, ["rev-parse", "HEAD"]) ?? plan.checkoutCommit;
+    if (checkedOut === plan.checkoutCommit) {
+      done.push({ ...plan, folder: plan.repo, previousHead });
+    } else {
+      const files = listChangedFiles(plan.repo, plan.baseCommit, checkedOut);
+      done.push({ ...plan, sourceCommit: checkedOut, checkoutCommit: checkedOut, files, folder: plan.repo, previousHead });
+    }
   }
   return done;
 }
@@ -220,7 +313,7 @@ function makeWorktrees(id: string, root: string, planned: PlannedRepo[]): { revi
   try {
     for (const plan of planned) {
       const folder = plan.repo === root ? reviewRoot : path.join(reviewRoot, ...plan.name.split("/"));
-      const result = runGit(plan.repo, ["worktree", "add", "--detach", "--quiet", folder, plan.sourceCommit]);
+      const result = runGit(plan.repo, ["worktree", "add", "--detach", "--quiet", folder, plan.checkoutCommit]);
       if (!result.ok) throw new CompareError(`Could not make a copy of ${plan.name}: ${result.error}`);
       repos.push({ ...plan, folder });
     }
@@ -293,12 +386,18 @@ export async function startCompare(options: CompareOptions, cursorApp: () => Cur
       .map((kind) => [kind, repo.files.filter((file) => file.kind === kind).length] as const)
       .filter(([, count]) => count > 0)
       .map(([kind, count]) => `${count} ${kind}`);
-    lines.push(`  ${repo.name}: ${repo.source} -> ${repo.destination}, ${plural(repo.files.length, "file")} (${counts.join(", ")})`);
+    const how = repo.comparison === "direct" ? ", compared directly" : "";
+    lines.push(`  ${repo.name}: ${describeSides(repo)}${how}, ${plural(repo.files.length, "file")} (${counts.join(", ")})`);
   }
   for (const note of notes) lines.push(`  ${note}`);
   for (const repo of compare.repos) {
+    if (compare.mode === "in-place" && !repo.previousHead) lines.push(`  ${repo.name}: already checked out, nothing switched.`);
+  }
+  for (const repo of compare.repos) {
     if (repo.conflicts.length === 0) continue;
-    lines.push(`  warning: merging ${repo.source} into ${repo.destination} in ${repo.name} would conflict in ${repo.conflicts.join(", ")}.`);
+    lines.push(repo.comparison === "merged"
+      ? `  ${repo.name}: the merge conflicts in ${repo.conflicts.join(", ")}. Those files show git's conflict markers.`
+      : `  warning: merging ${repo.sourceLabel} into ${repo.destinationLabel} in ${repo.name} would conflict in ${repo.conflicts.join(", ")}.`);
   }
   lines.push(await showReview(compare, root, cursorApp));
   lines.push('End the review with "Agent Diff: End Review" in Cursor, or: agent-diff compare --end');

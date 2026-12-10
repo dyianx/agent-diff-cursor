@@ -18,12 +18,14 @@ For agents:
   agent-diff list                      List the inline diffs in open Cursor windows
 
 Reviewing branches:
-  agent-diff compare --source <branch> [--destination <branch>] [--worktree]
+  agent-diff compare --source <ref> [--destination <ref>] [--merged] [--worktree]
       Review a branch like a pull request: each file it changes shows as inline diffs against
-      where it split off from the destination (default: the main branch). Your checkout
-      switches to the branch; End Review switches it back. --worktree reviews a separate copy
-      in a new window instead. Run in a folder of several repositories, it reviews every one
-      that has the branch.
+      where it split off from the destination (default: the main branch). A commit ID, a tag
+      or HEAD on either side compares the two directly. --merged reviews the result of merging
+      the source into the destination instead. Your checkout switches to what is reviewed
+      (unless it already has it); End Review switches it back. --worktree reviews a separate
+      copy in a new window instead. Run in a folder of several repositories, it reviews every
+      one that has the branch.
   agent-diff compare --end [--force]
       End the open reviews: switch the branches back, or close and delete the copies. --force
       ends them even with uncommitted changes.
@@ -62,12 +64,13 @@ interface Options {
   end: boolean;
   force: boolean;
   worktree: boolean;
+  merged: boolean;
   cursorFolder?: string;
   extensionsFolder?: string;
 }
 
 function parseArguments(args: string[]): Options {
-  const options: Options = { files: [], open: false, quiet: false, readStdin: false, useGit: false, skipExtension: false, end: false, force: false, worktree: false };
+  const options: Options = { files: [], open: false, quiet: false, readStdin: false, useGit: false, skipExtension: false, end: false, force: false, worktree: false, merged: false };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     const takeValue = () => {
@@ -88,6 +91,7 @@ function parseArguments(args: string[]): Options {
     else if (arg === "--end") options.end = true;
     else if (arg === "--force") options.force = true;
     else if (arg === "--worktree") options.worktree = true;
+    else if (arg === "--merged") options.merged = true;
     else if (arg === "--scope") {
       const scope = takeValue();
       if (scope !== "global" && scope !== "project") throw new UsageError("--scope must be global or project.");
@@ -376,7 +380,7 @@ async function main(): Promise<number> {
         return 0;
       }
       if (!options.source) throw new UsageError("compare needs --source <branch>, or --end.");
-      const compareOptions = { source: options.source, destination: options.destination, worktree: options.worktree };
+      const compareOptions = { source: options.source, destination: options.destination, worktree: options.worktree, merged: options.merged };
       for (const line of await startCompare(compareOptions, () => findCursorApp(options.cursorFolder))) console.log(line);
       return 0;
     }

@@ -12,6 +12,8 @@ import {
   Compare,
   ComparedFile,
   ReviewedRepo,
+  describeComparison,
+  describeSides,
   findReviewFile,
   fullPathOf,
   getCompareFolder,
@@ -150,9 +152,9 @@ export class Review {
         if (!node.file) {
           const item = new vscode.TreeItem(node.repo.name, vscode.TreeItemCollapsibleState.Expanded);
           const viewedCount = node.repo.files.filter((file) => this.viewed.has(viewedKey(node.repo, file))).length;
-          item.description = `${node.repo.source} -> ${node.repo.destination}  ${viewedCount}/${node.repo.files.length}`;
+          item.description = `${describeSides(node.repo)}  ${viewedCount}/${node.repo.files.length}`;
           item.iconPath = new vscode.ThemeIcon("repo");
-          item.tooltip = `${node.repo.repo}\n${node.repo.source} compared with ${node.repo.destination}`;
+          item.tooltip = `${node.repo.repo}\n${node.repo.sourceLabel}: ${describeComparison(node.repo)}`;
           return item;
         }
         const file = node.file;
@@ -291,7 +293,9 @@ export class Review {
 
   /** End Review: switch the branches back (in place), or close the window and delete the copy. */
   async end(): Promise<void> {
-    const inReview = (uri: vscode.Uri) => uri.scheme === "file" && this.compare.repos.some((repo) => isInside(uri.fsPath, repo.folder));
+    // In place, only the repositories the review switched are switched back.
+    const ending = this.compare.mode === "in-place" ? this.compare.repos.filter((repo) => repo.previousHead) : this.compare.repos;
+    const inReview = (uri: vscode.Uri) => uri.scheme === "file" && ending.some((repo) => isInside(uri.fsPath, repo.folder));
     const unsaved = vscode.workspace.textDocuments.filter((document) => document.isDirty && inReview(document.uri));
     const edits = listReviewEdits(this.compare);
     if (this.compare.mode === "in-place") {
@@ -317,15 +321,20 @@ export class Review {
       } else {
         // Notifications join lines into one, and branch names can be long, so with several
         // repositories the list goes to the output panel, one repository per line.
-        const back = this.compare.repos.map((repo) => `  ${repo.name} -> ${repo.previousHead?.name ?? "?"}`);
-        this.log.appendLine(`Review of ${this.compare.source} ended. Switched back:`);
-        for (const line of back) this.log.appendLine(line);
-        const [only] = this.compare.repos;
-        if (this.compare.repos.length === 1) {
-          void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended. Switched ${only.name} back to ${only.previousHead?.name ?? "?"}.`);
+        const back = ending.map((repo) => `  ${repo.name} -> ${repo.previousHead!.name}`);
+        const [only] = ending;
+        if (ending.length === 0) {
+          this.log.appendLine(`Review of ${this.compare.source} ended. Nothing was switched.`);
+          void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended.`);
         } else {
-          void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended. Switched ${this.compare.repos.length} repositories back.`, "Show Branches")
-            .then((answer) => { if (answer) this.log.show(true); });
+          this.log.appendLine(`Review of ${this.compare.source} ended. Switched back:`);
+          for (const line of back) this.log.appendLine(line);
+          if (ending.length === 1) {
+            void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended. Switched ${only.name} back to ${only.previousHead!.name}.`);
+          } else {
+            void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended. Switched ${ending.length} repositories back.`, "Show Branches")
+              .then((answer) => { if (answer) this.log.show(true); });
+          }
         }
       }
       const problem = removeCompare(getCompareFolder(this.compare.id), this.compare);
