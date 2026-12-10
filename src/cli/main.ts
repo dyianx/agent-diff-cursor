@@ -8,49 +8,7 @@ import { findFilesChangedByCommand, rememberFilesBeforeCommand } from "./git-cha
 import { findCursorApp, findCursorWarnings, installExtension, installPatch, readPatchState, uninstallExtension, uninstallPatch } from "./patcher";
 import { deleteAllSnapshots, deleteOldSnapshots, deleteSnapshot, readFileForSnapshot, readSnapshot, saveSnapshot } from "../shared/snapshots";
 import { callWindow, findWindowForFile, listWindows } from "./windows";
-
-const HELP = `agent-diff: show any agent's edits as Cursor inline diffs (Keep / Undo).
-
-For agents:
-  agent-diff snapshot <file>...        Run before editing: save the files as they are now
-  agent-diff show <file>... [--open]   Run after editing: show the changes in Cursor
-  agent-diff clear [<file>...]         Stop showing diffs and forget snapshots (all when no file)
-  agent-diff list                      List the inline diffs in open Cursor windows
-
-Reviewing branches:
-  agent-diff compare --source <ref> [--destination <ref>] [--merged] [--worktree [<name>]]
-      Review a branch like a pull request: each file it changes shows as inline diffs against
-      where it split off from the destination (default: the main branch). A commit ID, a tag
-      or HEAD on either side compares the two directly. --merged reviews the result of merging
-      the source into the destination instead. Your checkout switches to what is reviewed
-      (unless it already has it); End Review switches it back. --worktree reviews a separate
-      copy in a new window instead, deleted when the review ends. --worktree <name> uses that
-      worktree of yours (folder name or path; made next to the repository and kept if there is
-      none), so its .env and installed packages are reused. Run in a folder of several
-      repositories, it reviews every one that has the branch.
-  agent-diff compare --end [--force]
-      End the open reviews: switch the branches back, or close and delete the copies. --force
-      ends them even with uncommitted changes.
-
-Setup:
-  agent-diff install [--cursor <folder>] [--extensions-dir <folder>] [--skip-extension]
-                     [--agents <list>] [--scope global|project]
-      Patch Cursor, then ask which agents should use agent-diff.
-  agent-diff setup [--agents <list>] [--scope global|project]
-      Only set up the agents (Cursor can stay open). <list> is claude, opencode,
-      claude,opencode or none. --scope project means the current folder only; global is the default.
-  agent-diff uninstall [--cursor <folder>] [--extensions-dir <folder>] [--skip-extension]
-      Remove the patch, the extension, and the agents' hooks (for all projects and the current folder).
-  agent-diff status [--cursor <folder>]
-
-snapshot, show and clear never fail the agent: problems are printed as warnings and the exit code is 0.
-Add --quiet to print warnings only.
-Add --stdin to take the file from an agent hook's JSON on stdin (the "file_path", "filePath",
-"path" or "notebook_path" field, inside "tool_input" when there is one), e.g. for Claude Code hooks.
-Scripts can send {"cwd": "...", "files": ["a.ts", "b.ts"]} to --stdin instead of passing file names.
-
-For shell commands, use "snapshot --git" before and "show --git" after. They need no file names:
-git tells which files the command changed. Works in git repositories only.`;
+import { commandHelp, findCommandHelp, mainHelp } from "./help";
 
 interface Options {
   files: string[];
@@ -111,6 +69,12 @@ function parseArguments(args: string[]): Options {
 }
 
 class UsageError extends Error {}
+
+/** The help for the command being run, or the list of commands. */
+function helpFor(command: string | undefined): string {
+  const help = command ? findCommandHelp(command) : undefined;
+  return help ? commandHelp(help) : mainHelp();
+}
 
 /** Absolute path with the real letter case on Windows, so Cursor matches it to the open editor. */
 function toFullPath(file: string): string {
@@ -348,8 +312,22 @@ Cursor and run "agent-diff install" again.`);
 
 async function main(): Promise<number> {
   const [command, ...rest] = process.argv.slice(2);
-  if (!command || command === "--help" || command === "-h" || command === "help") {
-    console.log(HELP);
+  if (!command || command === "--help" || command === "-h") {
+    console.log(mainHelp());
+    return 0;
+  }
+  if (command === "help") {
+    if (rest.length === 0) {
+      console.log(mainHelp());
+      return 0;
+    }
+    if (!findCommandHelp(rest[0])) throw new UsageError(`There is no command "${rest[0]}".`);
+    console.log(helpFor(rest[0]));
+    return 0;
+  }
+  // "agent-diff <command> --help" is the same as "agent-diff help <command>".
+  if (findCommandHelp(command) && (rest.includes("--help") || rest.includes("-h"))) {
+    console.log(helpFor(command));
     return 0;
   }
   const options = parseArguments(rest);
@@ -429,7 +407,8 @@ main().then(
     const command = process.argv[2];
     const isHookCommand = command === "snapshot" || command === "show" || command === "clear";
     if (error instanceof UsageError) {
-      console.error(`${error.message}\n\n${HELP}`);
+      // The help of the command that was run (the list of commands for an unknown one).
+      console.error(`${error.message}\n\n${helpFor(command === "help" ? undefined : command)}`);
       process.exitCode = isHookCommand ? 0 : 2;
     } else {
       console.error(errorMessage(error));

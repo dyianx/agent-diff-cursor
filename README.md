@@ -256,6 +256,9 @@ agent-diff compare --source feature --worktree review
 
 ### Commands
 
+Run `agent-diff help` for the list, and `agent-diff help <command>` (or `agent-diff <command>
+--help`) for a command's options and examples.
+
 | Command | What it does |
 |---|---|
 | `snapshot <file>...` | Save the files as they are now. Run before editing. A missing file counts as a new file. |
