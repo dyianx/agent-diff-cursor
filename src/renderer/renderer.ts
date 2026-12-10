@@ -436,23 +436,6 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
     return originals;
   }));
 
-  // Keep File and Undo File for the Agent Changes panel: the same service methods Cursor's own
-  // buttons end in, so Undo saves the file (or deletes a file the agent created) as usual.
-  // Only a diff still on screen: a row read before a Keep, an Undo or a new edit may name an old one.
-  const isAgentDiff = (diffId: unknown) =>
-    typeof diffId === "string" && ourDiffs.has(diffId) && !reviewDiffs.has(diffId) &&
-    getService("inlineDiffs").diffInfos.some((diff: any) => diff.diffId === diffId);
-  disposables.push(commandsRegistry.registerCommand("_agentDiff.keepFile", async (_accessor: any, diffId: string) => {
-    if (!isAgentDiff(diffId)) return { done: false };
-    await getService("inlineDiffs").acceptDiff(diffId);
-    return { done: true };
-  }));
-  disposables.push(commandsRegistry.registerCommand("_agentDiff.undoFile", async (_accessor: any, diffId: string) => {
-    if (!isAgentDiff(diffId)) return { done: false };
-    await getService("inlineDiffs").rejectDiff(diffId);
-    return { done: true };
-  }));
-
   // Ending a review closes its window. Cursor's "Close Window" command can ask "Are you sure?"
   // first, which the user already answered by choosing End Review.
   disposables.push(commandsRegistry.registerCommand("_agentDiff.closeWindow", () => getService("nativeHost").closeWindow()));

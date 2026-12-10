@@ -120,23 +120,12 @@ export class SavedDiffs implements vscode.Disposable {
   }
 
   /**
-   * After Keep or Undo from the Agent Changes panel: the diff is done, so its snapshot goes now,
-   * not at the next check. A window closed right after Keep All would otherwise show the kept
-   * diffs again at its next start.
-   */
-  diffDone(filePath: string, how: "kept" | "undone"): void {
-    const file = toComparablePath(filePath);
-    const snapshot = this.findMySnapshots().find((mine) => toComparablePath(mine.path) === file);
-    if (snapshot) this.finishSnapshot(snapshot, how);
-  }
-
-  /**
    * The snapshot of a diff that is done: deleted, unless the agent's "snapshot" kept it for its
    * next edit meanwhile. Then that edit's "show" needs it, so it is kept, unshown: with the
-   * agent's text after a Keep, or the text from before after an Undo. When the caller doesn't
-   * know which, the file tells: after an Undo it holds the text from before again.
+   * agent's text after a Keep, or the text from before after an Undo: the file tells which, as
+   * after an Undo it holds the text from before again.
    */
-  private finishSnapshot(snapshot: WindowSnapshot, how?: "kept" | "undone"): void {
+  private finishSnapshot(snapshot: WindowSnapshot): void {
     this.doneSnapshots.set(toComparablePath(snapshot.path), snapshot);
     const isWaitedFor = snapshot.nextEditAt !== undefined && Date.now() - snapshot.nextEditAt < NEXT_EDIT_WAIT_MS;
     if (!isWaitedFor) {
@@ -144,7 +133,7 @@ export class SavedDiffs implements vscode.Disposable {
       return;
     }
     const before = { existed: snapshot.existed, content: toLines(snapshot.content) };
-    const isUndone = !snapshot.after || (how ? how === "undone" : isSameAfterText(readAfterText(snapshot.path), before));
+    const isUndone = !snapshot.after || isSameAfterText(readAfterText(snapshot.path), before);
     const start = isUndone ? { existed: snapshot.existed, content: snapshot.content } : snapshot.after!;
     saveSnapshot({ path: snapshot.path, existed: start.existed, content: start.content, takenAt: Date.now() });
     this.log.appendLine(`Kept the snapshot for the agent's next edit: ${snapshot.path}`);

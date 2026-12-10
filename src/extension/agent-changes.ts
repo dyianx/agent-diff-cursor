@@ -1,6 +1,8 @@
 // The "Agent Changes" panel in the Explorer: the files whose agent edits (shown by agent-diff)
-// wait for Keep or Undo in this window, with Keep and Undo on each row and for all of them.
-// It shows only while some edit waits. Cursor's own agent edits are left to Cursor's chat.
+// wait for Keep or Undo in this window. Clicking one opens it at its first change. It has no Keep
+// or Undo of its own, so nothing keeps every change at once: the edits are kept or undone in the
+// file, with Cursor's own buttons. It shows only while some edit waits. Cursor's own agent edits
+// are left to Cursor's chat.
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { DiffOriginal, PATCH_COMMANDS } from "../shared/common";
@@ -31,34 +33,19 @@ export class AgentChanges implements vscode.Disposable {
   constructor(
     private readonly callDiffCode: CallDiffCode,
     private readonly log: vscode.OutputChannel,
-    /** Told at once when a Keep or Undo here ends a file's diff (for its saved snapshot). */
-    private readonly onDiffDone: (filePath: string, how: "kept" | "undone") => void = () => {},
   ) {}
 
   start(): void {
     this.tree = vscode.window.createTreeView(VIEW_ID, { treeDataProvider: this.makeTreeData() });
     this.disposables.push(this.tree, this.treeChanged);
-    const register = (name: string, run: (file?: AgentFile) => Promise<void>) => this.disposables.push(vscode.commands.registerCommand(name, async (file?: AgentFile) => {
+    this.disposables.push(vscode.commands.registerCommand("agentDiff.openAgentFile", async (file?: AgentFile) => {
+      if (!file) return;
       try {
-        await run(file);
+        await this.openFile(file);
       } catch (error) {
         void vscode.window.showErrorMessage(`Agent Diff: ${error instanceof Error ? error.message : error}`);
       }
     }));
-    register("agentDiff.openAgentFile", (file) => (file ? this.openFile(file) : Promise.resolve()));
-    register("agentDiff.keepAgentFile", (file) => this.finish(file ? [file] : [], PATCH_COMMANDS.keepFile));
-    register("agentDiff.undoAgentFile", (file) => this.finish(file ? [file] : [], PATCH_COMMANDS.undoFile));
-    register("agentDiff.keepAllAgentFiles", () => this.finish(this.files, PATCH_COMMANDS.keepFile));
-    register("agentDiff.undoAllAgentFiles", async () => {
-      const files = this.files;
-      if (files.length === 0) return;
-      const answer = await vscode.window.showWarningMessage(
-        `Undo the agent's edits in ${files.length === 1 ? "1 file" : `${files.length} files`}?`,
-        { modal: true, detail: "Each file goes back to its text from before the agent. Files the agent created are moved to the bin." },
-        "Undo All",
-      );
-      if (answer === "Undo All") await this.finish(files, PATCH_COMMANDS.undoFile);
-    });
     this.refreshSoon();
   }
 
@@ -103,7 +90,6 @@ export class AgentChanges implements vscode.Disposable {
         item.description = folder === "." ? "" : folder.split(path.sep).join("/");
         setRowLook(item, file.isNewFile ? "added" : "changed", file.path.split(path.sep).join("/"));
         item.tooltip = `${relative} (${file.isNewFile ? "new file" : "changed"})`;
-        item.contextValue = "agentFile";
         item.command = { command: "agentDiff.openAgentFile", title: "Open", arguments: [file] };
         return item;
       },
@@ -126,25 +112,5 @@ export class AgentChanges implements vscode.Disposable {
     const isNewFile = latest ? Boolean(latest.isNewFile) : file.isNewFile;
     const original = latest ? latest.original : file.original;
     placeCursor(editor, firstChangedLine(isNewFile ? null : original, editor.document));
-  }
-
-  /** Keep File or Undo File on each file, then read the list again. */
-  private async finish(files: AgentFile[], command: string): Promise<void> {
-    const failed: string[] = [];
-    for (const file of [...files]) {
-      try {
-        const result = await this.callDiffCode<{ done: boolean }>(command, file.diffId);
-        if (!result?.done) this.log.appendLine(`${command} did nothing for ${file.path}: its diff is gone.`);
-        else this.onDiffDone(file.path, command === PATCH_COMMANDS.undoFile ? "undone" : "kept");
-      } catch (error) {
-        // Go on with the other files, and say which ones failed at the end.
-        failed.push(vscode.workspace.asRelativePath(file.path));
-        this.log.appendLine(`${command} failed for ${file.path}: ${error instanceof Error ? error.message : error}`);
-      }
-    }
-    this.refreshSoon();
-    if (failed.length > 0) {
-      void vscode.window.showErrorMessage(`agent-diff could not finish ${failed.join(", ")}. See the agent-diff output for why.`);
-    }
   }
 }

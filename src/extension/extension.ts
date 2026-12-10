@@ -101,7 +101,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   if (!isDiffCodeReady) return;
   context.subscriptions.push(registerRowColours());
-  agentChanges = new AgentChanges(runPatchCommand, log, (filePath, how) => savedDiffs?.diffDone(filePath, how));
+  agentChanges = new AgentChanges(runPatchCommand, log);
   context.subscriptions.push(agentChanges);
   agentChanges.start();
   await savedDiffs.start();

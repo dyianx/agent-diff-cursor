@@ -25,9 +25,6 @@ export const PATCH_COMMANDS = {
   clearReview: "_agentDiff.clearReview",
   /** The text from before of each diff this tool shows, to keep the snapshots up to date. */
   originals: "_agentDiff.originals",
-  /** Keep File or Undo File on one agent diff of this tool, by its ID (the Agent Changes panel). */
-  keepFile: "_agentDiff.keepFile",
-  undoFile: "_agentDiff.undoFile",
   /** Closes the window without Cursor's "Close this window?" question (for End Review). */
   closeWindow: "_agentDiff.closeWindow",
 } as const;
@@ -212,7 +209,7 @@ export interface DiffOriginal {
   original: string;
   /** `true`: a branch review diff, listed only so the file's agent snapshot is not taken for done. */
   isReview?: boolean;
-  /** For Keep File and Undo File. */
+  /** To find the diff again (the Agent Changes panel). */
   diffId?: string;
   /** The agent created the file: its text from before has no lines at all. */
   isNewFile?: boolean;
