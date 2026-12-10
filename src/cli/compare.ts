@@ -293,7 +293,7 @@ export async function startCompare(options: CompareOptions, cursorApp: () => Cur
       .map((kind) => [kind, repo.files.filter((file) => file.kind === kind).length] as const)
       .filter(([, count]) => count > 0)
       .map(([kind, count]) => `${count} ${kind}`);
-    lines.push(`  ${repo.name}: ${repo.source} → ${repo.destination}, ${plural(repo.files.length, "file")} (${counts.join(", ")})`);
+    lines.push(`  ${repo.name}: ${repo.source} -> ${repo.destination}, ${plural(repo.files.length, "file")} (${counts.join(", ")})`);
   }
   for (const note of notes) lines.push(`  ${note}`);
   for (const repo of compare.repos) {

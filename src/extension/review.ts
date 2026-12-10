@@ -150,7 +150,7 @@ export class Review {
         if (!node.file) {
           const item = new vscode.TreeItem(node.repo.name, vscode.TreeItemCollapsibleState.Expanded);
           const viewedCount = node.repo.files.filter((file) => this.viewed.has(viewedKey(node.repo, file))).length;
-          item.description = `${node.repo.source} → ${node.repo.destination}  ${viewedCount}/${node.repo.files.length}`;
+          item.description = `${node.repo.source} -> ${node.repo.destination}  ${viewedCount}/${node.repo.files.length}`;
           item.iconPath = new vscode.ThemeIcon("repo");
           item.tooltip = `${node.repo.repo}\n${node.repo.source} compared with ${node.repo.destination}`;
           return item;
@@ -315,8 +315,18 @@ export class Review {
       if (problems.length > 0) {
         void vscode.window.showWarningMessage(`Agent Diff: the review ended, but ${problems.join("; ")}`);
       } else {
-        const back = this.compare.repos.map((repo) => `${repo.name} → ${repo.previousHead?.name ?? "?"}`).join(", ");
-        void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended. Switched back: ${back}.`);
+        // Notifications join lines into one, and branch names can be long, so with several
+        // repositories the list goes to the output panel, one repository per line.
+        const back = this.compare.repos.map((repo) => `  ${repo.name} -> ${repo.previousHead?.name ?? "?"}`);
+        this.log.appendLine(`Review of ${this.compare.source} ended. Switched back:`);
+        for (const line of back) this.log.appendLine(line);
+        const [only] = this.compare.repos;
+        if (this.compare.repos.length === 1) {
+          void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended. Switched ${only.name} back to ${only.previousHead?.name ?? "?"}.`);
+        } else {
+          void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended. Switched ${this.compare.repos.length} repositories back.`, "Show Branches")
+            .then((answer) => { if (answer) this.log.show(true); });
+        }
       }
       const problem = removeCompare(getCompareFolder(this.compare.id), this.compare);
       if (problem) this.log.appendLine(problem);
