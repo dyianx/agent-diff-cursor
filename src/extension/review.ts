@@ -27,7 +27,7 @@ export async function startReview(compare: Compare, context: vscode.ExtensionCon
   try {
     await callDiffCode(PATCH_COMMANDS.reviewMode);
   } catch (error) {
-    // The diffs would show with Keep / Undo buttons. They only change this throwaway copy, but say so.
+    // Keep / Undo would still work. They only change this throwaway copy, but say so.
     const message = error instanceof Error ? error.message : String(error);
     log.appendLine(`Review mode failed: ${message}`);
     void vscode.window.showWarningMessage(`Agent Diff: ${message} The Keep / Undo buttons only change this review's copy.`);
@@ -145,6 +145,7 @@ async function endReview(compare: Compare, log: vscode.OutputChannel): Promise<v
 
 /** Used by End Review and by the CLI's "compare --end". */
 export async function closeReviewWindow(compare: Compare, log: vscode.OutputChannel): Promise<void> {
+  log.appendLine(`Ending the review of ${compare.source} → ${compare.destination}.`);
   saveCompare({ ...compare, ended: true });
   // Unsaved edits would make Cursor ask to save them while closing.
   for (const document of vscode.workspace.textDocuments) {

@@ -27,10 +27,13 @@ interface WindowState {
   /** The code all inline diff handlers share, and its processOverlapEdit before this tool wrapped it. */
   editHandlerPrototype?: any;
   originalProcessOverlapEdit?: (...args: any[]) => any;
-  /** Set in a branch review window: new editors get no Keep / Undo buttons. Lives as long as the window. */
+  /** Set in a branch review window: Keep / Undo are off in every editor, also new ones. Lives as long as the window. */
   isReviewWindow?: boolean;
   reviewEditorListener?: Disposable;
 }
+
+/** The style element that hides the Keep / Undo buttons in a branch review window. */
+const REVIEW_STYLE_ID = "agent-diff-review-style";
 
 interface LoaderNames {
   createDecorator: (serviceId: string) => any;
@@ -314,25 +317,36 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   // first, which the user already answered by choosing End Review.
   disposables.push(commandsRegistry.registerCommand("_agentDiff.closeWindow", () => getService("nativeHost").closeWindow()));
 
-  // For a branch review window: no Keep / Undo buttons on the hunks, in every editor, also the
-  // ones opened later. Cursor turns them off the same way in its own read-only diff views.
+  // For a branch review window: the changes are already in the branch, so Keep and Undo make no
+  // sense. Each hunk keeps Cursor's small bar with the arrows and "1 of 3" to go from change to
+  // change; only its Keep and Undo buttons are hidden. Keep and Undo themselves are turned off on
+  // each editor (also the ones opened later), so their shortcuts (Ctrl+Shift+Y, Ctrl+N) and the
+  // command palette do nothing either.
   disposables.push(commandsRegistry.registerCommand("_agentDiff.reviewMode", () => {
     const codeEditors = getService("codeEditors");
-    const hideButtons = (editor: any) => {
-      const controller = editor && editor.getContribution && editor.getContribution("editor.contrib.inlineDiffController");
-      if (controller && typeof controller.setShowPartialAcceptRejectWidgets === "function") controller.setShowPartialAcceptRejectWidgets(false);
+    const partialActions = ["acceptPartialSuggestion", "rejectPartialSuggestion"];
+    const getController = (editor: any) => editor && editor.getContribution && editor.getContribution("editor.contrib.inlineDiffController");
+    const turnOffKeepAndUndo = (editor: any) => {
+      const controller = getController(editor);
+      if (!controller || controller.__agentDiffReviewOnly) return;
+      for (const name of partialActions) if (typeof controller[name] === "function") controller[name] = () => undefined;
+      controller.__agentDiffReviewOnly = true;
     };
-    if (typeof codeEditors.listCodeEditors !== "function") throw new Error("Cursor's editor list changed; the review can't hide the Keep / Undo buttons.");
-    const someEditor = codeEditors.listCodeEditors()[0];
-    if (someEditor) {
-      const controller = someEditor.getContribution("editor.contrib.inlineDiffController");
-      if (!controller || typeof controller.setShowPartialAcceptRejectWidgets !== "function") {
-        throw new Error("Cursor's inline diff code changed; the review can't hide the Keep / Undo buttons.");
-      }
+    if (typeof codeEditors.listCodeEditors !== "function") throw new Error("Cursor's editor list changed; the review can't turn off Keep / Undo.");
+    const someController = getController(codeEditors.listCodeEditors()[0]);
+    if (someController && partialActions.some((name) => typeof someController[name] !== "function")) {
+      throw new Error("Cursor's inline diff code changed; the review can't turn off Keep / Undo.");
     }
-    for (const editor of codeEditors.listCodeEditors()) hideButtons(editor);
+
+    if (!document.getElementById(REVIEW_STYLE_ID)) {
+      const style = document.createElement("style");
+      style.id = REVIEW_STYLE_ID;
+      style.textContent = ".inline-diff-hover-container .partialHoverButton { display: none !important; }";
+      document.head.appendChild(style);
+    }
+    for (const editor of codeEditors.listCodeEditors()) turnOffKeepAndUndo(editor);
     state.isReviewWindow = true;
-    if (!state.reviewEditorListener) state.reviewEditorListener = codeEditors.onCodeEditorAdd(hideButtons);
+    if (!state.reviewEditorListener) state.reviewEditorListener = codeEditors.onCodeEditorAdd(turnOffKeepAndUndo);
     return true;
   }));
 

@@ -159,8 +159,10 @@ a pull request does:
    example, merge `main` into `feature`), then compare again.
 2. It makes a copy of the repository with the merge result in it (a git worktree, in the tool's
    data folder, never in your project), and opens it in a new Cursor window.
-3. Each changed file shows red and green lines against `main`. There are no Keep / Undo
-   buttons: it is for reading. Added files are all green; deleted files open as all red lines.
+3. Each changed file shows red and green lines against `main`. Each change keeps Cursor's
+   arrows and "1 of 3" to go to the next and previous change, but has no Keep / Undo buttons, and
+   their shortcuts do nothing: the changes are already in the branch. Added files are all green;
+   deleted files open as all red lines.
 
 In the review window:
 
