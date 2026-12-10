@@ -114,7 +114,8 @@ function backUp(file: string, label: string): string | null {
   if (!fs.existsSync(file)) return null;
   const folder = path.join(getBackupsFolder(), "agent-settings");
   makePrivateFolder(folder);
-  const time = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*/, "");
+  // With milliseconds, so two changes in the same second keep both old files.
+  const time = new Date().toISOString().replace(/[-:]/g, "").replace("Z", "").replace(".", "-");
   const copy = path.join(folder, `${label}-${time}${path.extname(file)}`);
   fs.copyFileSync(file, copy);
   return copy;
