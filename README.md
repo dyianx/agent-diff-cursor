@@ -8,6 +8,8 @@ that can run a command.
 It uses Cursor's own inline diff code, so the buttons, keyboard shortcuts (Ctrl+N, Ctrl+Shift+Y,
 Ctrl+Enter), Ctrl+Z and "Review next file" all work as they do for Cursor's agent.
 
+![An agent's edit to cart.ts shown in Cursor: removed lines in red, added lines in green, Undo and Keep buttons on a hunk, and Undo File and Keep File at the top](docs/inline-diff.png)
+
 It can also show a whole branch as inline diffs, to review it like a pull request.
 
 The npm package is `agent-diff-cursor`; the command it installs is `agent-diff`.
