@@ -244,13 +244,24 @@ function makeWorktree(repo: string, name: string, folder: string, notes: string[
 }
 
 function listChangedFiles(repo: string, fromCommit: string, toCommit: string): ComparedFile[] {
-  // Without rename detection a moved file shows as deleted and added, so both sides can be read.
-  const output = runGit(repo, ["diff", "--name-status", "--no-renames", "-z", fromCommit, toCommit]);
+  // A renamed file's diff is read against its old path. Copies (when the user's git settings turn
+  // on copy finding) are new files.
+  const output = runGit(repo, ["diff", "--name-status", "--find-renames", "-z", fromCommit, toCommit]);
   if (!output.ok) throw new CompareError(`git could not list the changed files in ${repo}: ${output.error}`);
   const parts = output.output.toString("utf8").split("\0");
   const kinds: Record<string, ChangeKind> = { A: "added", D: "deleted" };
   const files: ComparedFile[] = [];
-  for (let i = 0; i + 1 < parts.length; i += 2) files.push({ path: parts[i + 1], kind: kinds[parts[i][0]] ?? "changed" });
+  for (let i = 0; i + 1 < parts.length;) {
+    const status = parts[i][0];
+    if (status === "R" || status === "C") {
+      if (i + 2 >= parts.length) break;
+      files.push(status === "R" ? { path: parts[i + 2], kind: "renamed", oldPath: parts[i + 1] } : { path: parts[i + 2], kind: "added" });
+      i += 3;
+    } else {
+      files.push({ path: parts[i + 1], kind: kinds[status] ?? "changed" });
+      i += 2;
+    }
+  }
   return files;
 }
 
@@ -650,7 +661,7 @@ export async function startCompare(options: CompareOptions, cursorApp: () => Cur
   const where = compare.mode === "worktree" ? " in a separate copy" : options.worktreeName !== undefined ? ` in the worktree ${compare.root}` : "";
   lines.push(`Review of ${options.source}${where}: ${plural(total, "file")} in ${compare.repos.length} ${compare.repos.length === 1 ? "repository" : "repositories"}.`);
   for (const repo of compare.repos) {
-    const counts = (["changed", "added", "deleted"] as const)
+    const counts = (["changed", "added", "deleted", "renamed"] as const)
       .map((kind) => [kind, repo.files.filter((file) => file.kind === kind).length] as const)
       .filter(([, count]) => count > 0)
       .map(([kind, count]) => `${count} ${kind}`);

@@ -28,7 +28,7 @@ export const getComparesFolder = () => path.join(getDataFolder(), "compares");
 export const getCompareFolder = (id: string) => path.join(getComparesFolder(), id);
 const COMPARE_FILE_NAME = "compare.json";
 
-export type ChangeKind = "added" | "changed" | "deleted";
+export type ChangeKind = "added" | "changed" | "deleted" | "renamed";
 export type ReviewMode = "in-place" | "worktree";
 /**
  * merge-base  two branches: the source against where it split off from the destination
@@ -42,6 +42,8 @@ export interface ComparedFile {
   /** Relative to the repository, with "/" between folders, as git writes it. */
   path: string;
   kind: ChangeKind;
+  /** A renamed file's path before, read for its diff. */
+  oldPath?: string;
 }
 
 export interface ReviewedRepo {

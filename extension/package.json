@@ -41,6 +41,12 @@
         { "command": "agentDiff.endReview", "when": "view == agentDiff.review", "group": "navigation@3" }
       ]
     },
+    "colors": [
+      { "id": "agentDiff.addedFile", "description": "A file the reviewed branch adds, in the Review panel.", "defaults": { "dark": "gitDecoration.addedResourceForeground", "light": "gitDecoration.addedResourceForeground", "highContrast": "gitDecoration.addedResourceForeground", "highContrastLight": "gitDecoration.addedResourceForeground" } },
+      { "id": "agentDiff.changedFile", "description": "A file the reviewed branch changes, in the Review panel.", "defaults": { "dark": "#75BEFF", "light": "#1A85FF", "highContrast": "#75BEFF", "highContrastLight": "#0F4A85" } },
+      { "id": "agentDiff.deletedFile", "description": "A file the reviewed branch deletes, in the Review panel.", "defaults": { "dark": "gitDecoration.deletedResourceForeground", "light": "gitDecoration.deletedResourceForeground", "highContrast": "gitDecoration.deletedResourceForeground", "highContrastLight": "gitDecoration.deletedResourceForeground" } },
+      { "id": "agentDiff.renamedFile", "description": "A file the reviewed branch renames, in the Review panel.", "defaults": { "dark": "#C586C0", "light": "#AF00DB", "highContrast": "#C586C0", "highContrastLight": "#8A1BAB" } }
+    ],
     "views": {
       "explorer": [
         { "id": "agentDiff.review", "name": "Review", "when": "agentDiff.isReview", "icon": "$(git-compare)" }

@@ -164,7 +164,8 @@ from the main branch (`git merge-base`). Changes made on the main branch since t
    review again, and to get them back (`git stash pop`) afterwards. Or use `--worktree` (below).
 2. The Cursor window that has the folder open shows the review. Nothing new opens.
 3. Each changed file shows as inline diffs. Added files are all green; deleted files open as an
-   empty page with all their lines in red.
+   empty page with all their lines in red. A renamed file is compared with its old name, so only
+   what changed besides the move shows.
 
 `--destination <branch>` compares with another branch instead of the main branch (`origin/HEAD`,
 then `main` or `master`). A remote branch such as `origin/feature` works too; with no local
@@ -202,8 +203,10 @@ the changes are already in the branch.
 If an agent edits a file of the review, its edit shows as a normal agent diff, with Keep and
 Undo. Once you keep or undo it, the review's diff comes back.
 
-**The Review panel.** The Explorer gets a **Review** panel that lists the changed files (A added,
-M changed, D deleted), each with a **Viewed** tick, like a pull request page. The status bar shows
+**The Review panel.** The Explorer gets a **Review** panel that lists the changed files, each with
+a **Viewed** tick, like a pull request page. An icon and colour show what happened to each file:
+green added, light blue changed, red deleted, purple renamed (with the old name beside it). Opening
+a file puts the cursor on its first change. The status bar shows
 `feature 2/5 viewed`. **Alt+F5** opens the next file you haven't ticked; **Shift+Alt+F5** goes to
 the previous file. The ticks are kept until the review ends.
 
