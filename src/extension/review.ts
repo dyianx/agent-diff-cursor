@@ -55,10 +55,10 @@ type ReviewNode = { repo: ReviewedRepo; file?: ComparedFile };
 const ROW_SCHEME = "agent-diff-review-row";
 /** Each change kind's icon and colour (the colours are in extension/package.json). */
 const KIND_LOOKS = {
-  added: { icon: "diff-added", color: "agentDiff.addedFile" },
+  added: { icon: "add", color: "agentDiff.addedFile" },
   changed: { icon: "edit", color: "agentDiff.changedFile" },
-  deleted: { icon: "diff-removed", color: "agentDiff.deletedFile" },
-  renamed: { icon: "diff-renamed", color: "agentDiff.renamedFile" },
+  deleted: { icon: "remove", color: "agentDiff.deletedFile" },
+  renamed: { icon: "arrow-right", color: "agentDiff.renamedFile" },
 } as const;
 
 export class Review {
