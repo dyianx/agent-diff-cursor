@@ -21,7 +21,12 @@
       { "command": "agentDiff.nextReviewFile", "title": "Next Unviewed Review File", "category": "Agent Diff", "icon": "$(arrow-down)" },
       { "command": "agentDiff.previousReviewFile", "title": "Previous Review File", "category": "Agent Diff", "icon": "$(arrow-up)" },
       { "command": "agentDiff.endReview", "title": "End Review", "category": "Agent Diff", "icon": "$(close)" },
-      { "command": "agentDiff.openReviewFile", "title": "Open Review File", "category": "Agent Diff" }
+      { "command": "agentDiff.openReviewFile", "title": "Open Review File", "category": "Agent Diff" },
+      { "command": "agentDiff.openAgentFile", "title": "Open Agent Change", "category": "Agent Diff" },
+      { "command": "agentDiff.keepAgentFile", "title": "Keep File", "category": "Agent Diff", "icon": "$(check)" },
+      { "command": "agentDiff.undoAgentFile", "title": "Undo File", "category": "Agent Diff", "icon": "$(discard)" },
+      { "command": "agentDiff.keepAllAgentFiles", "title": "Keep All Agent Changes", "category": "Agent Diff", "icon": "$(check-all)" },
+      { "command": "agentDiff.undoAllAgentFiles", "title": "Undo All Agent Changes", "category": "Agent Diff", "icon": "$(discard)" }
     ],
     "keybindings": [
       { "command": "agentDiff.nextReviewFile", "key": "alt+f5", "when": "agentDiff.isReview" },
@@ -33,22 +38,34 @@
         { "command": "agentDiff.nextReviewFile", "when": "agentDiff.isReview" },
         { "command": "agentDiff.previousReviewFile", "when": "agentDiff.isReview" },
         { "command": "agentDiff.endReview", "when": "agentDiff.isReview" },
-        { "command": "agentDiff.openReviewFile", "when": "false" }
+        { "command": "agentDiff.openReviewFile", "when": "false" },
+        { "command": "agentDiff.openAgentFile", "when": "false" },
+        { "command": "agentDiff.keepAgentFile", "when": "false" },
+        { "command": "agentDiff.undoAgentFile", "when": "false" },
+        { "command": "agentDiff.keepAllAgentFiles", "when": "agentDiff.hasAgentChanges" },
+        { "command": "agentDiff.undoAllAgentFiles", "when": "agentDiff.hasAgentChanges" }
       ],
       "view/title": [
         { "command": "agentDiff.previousReviewFile", "when": "view == agentDiff.review", "group": "navigation@1" },
         { "command": "agentDiff.nextReviewFile", "when": "view == agentDiff.review", "group": "navigation@2" },
-        { "command": "agentDiff.endReview", "when": "view == agentDiff.review", "group": "navigation@3" }
+        { "command": "agentDiff.endReview", "when": "view == agentDiff.review", "group": "navigation@3" },
+        { "command": "agentDiff.undoAllAgentFiles", "when": "view == agentDiff.agentChanges", "group": "navigation@1" },
+        { "command": "agentDiff.keepAllAgentFiles", "when": "view == agentDiff.agentChanges", "group": "navigation@2" }
+      ],
+      "view/item/context": [
+        { "command": "agentDiff.undoAgentFile", "when": "view == agentDiff.agentChanges && viewItem == agentFile", "group": "inline@1" },
+        { "command": "agentDiff.keepAgentFile", "when": "view == agentDiff.agentChanges && viewItem == agentFile", "group": "inline@2" }
       ]
     },
     "colors": [
-      { "id": "agentDiff.addedFile", "description": "A file the reviewed branch adds, in the Review panel.", "defaults": { "dark": "gitDecoration.addedResourceForeground", "light": "gitDecoration.addedResourceForeground", "highContrast": "gitDecoration.addedResourceForeground", "highContrastLight": "gitDecoration.addedResourceForeground" } },
-      { "id": "agentDiff.changedFile", "description": "A file the reviewed branch changes, in the Review panel.", "defaults": { "dark": "#75BEFF", "light": "#1A85FF", "highContrast": "#75BEFF", "highContrastLight": "#0F4A85" } },
+      { "id": "agentDiff.addedFile", "description": "A new file, in the Review and Agent Changes panels.", "defaults": { "dark": "gitDecoration.addedResourceForeground", "light": "gitDecoration.addedResourceForeground", "highContrast": "gitDecoration.addedResourceForeground", "highContrastLight": "gitDecoration.addedResourceForeground" } },
+      { "id": "agentDiff.changedFile", "description": "A changed file, in the Review and Agent Changes panels.", "defaults": { "dark": "#75BEFF", "light": "#1A85FF", "highContrast": "#75BEFF", "highContrastLight": "#0F4A85" } },
       { "id": "agentDiff.deletedFile", "description": "A file the reviewed branch deletes, in the Review panel.", "defaults": { "dark": "gitDecoration.deletedResourceForeground", "light": "gitDecoration.deletedResourceForeground", "highContrast": "gitDecoration.deletedResourceForeground", "highContrastLight": "gitDecoration.deletedResourceForeground" } },
       { "id": "agentDiff.renamedFile", "description": "A file the reviewed branch renames, in the Review panel.", "defaults": { "dark": "#C586C0", "light": "#AF00DB", "highContrast": "#C586C0", "highContrastLight": "#8A1BAB" } }
     ],
     "views": {
       "explorer": [
+        { "id": "agentDiff.agentChanges", "name": "Agent Changes", "when": "agentDiff.hasAgentChanges", "icon": "$(edit)" },
         { "id": "agentDiff.review", "name": "Review", "when": "agentDiff.isReview", "icon": "$(git-compare)" }
       ]
     }

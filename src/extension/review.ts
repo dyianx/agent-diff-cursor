@@ -30,6 +30,7 @@ import {
   viewedKey,
 } from "../shared/compares";
 import { readTextOrSkipReason } from "../shared/snapshots";
+import { firstChangedLine, placeCursor, setRowLook } from "./file-rows";
 import { CallDiffCode } from "./saved-diffs";
 
 /**
@@ -47,19 +48,6 @@ const VIEW_ID = "agentDiff.review";
 const SHOW_ALL_UP_TO = 300;
 
 type ReviewNode = { repo: ReviewedRepo; file?: ComparedFile };
-
-/**
- * The panel's rows name their file with this scheme, not "file", so the colour given to each row's
- * name shows only in the panel, not in the Explorer or the tabs. The query is the change kind.
- */
-const ROW_SCHEME = "agent-diff-review-row";
-/** Each change kind's icon and colour (the colours are in extension/package.json). */
-const KIND_LOOKS = {
-  added: { icon: "add", color: "agentDiff.addedFile" },
-  changed: { icon: "edit", color: "agentDiff.changedFile" },
-  deleted: { icon: "trash", color: "agentDiff.deletedFile" },
-  renamed: { icon: "arrow-right", color: "agentDiff.renamedFile" },
-} as const;
 
 export class Review {
   private readonly disposables: vscode.Disposable[] = [];
@@ -118,14 +106,6 @@ export class Review {
     this.disposables.push(vscode.window.onDidChangeActiveTextEditor(() => this.tellDiffCodeAboutActiveEditor()));
     this.tellDiffCodeAboutActiveEditor();
 
-    // Colours each row's file name by its change kind.
-    this.disposables.push(vscode.window.registerFileDecorationProvider({
-      provideFileDecoration: (uri) => {
-        if (uri.scheme !== ROW_SCHEME) return undefined;
-        const look = KIND_LOOKS[uri.query as keyof typeof KIND_LOOKS];
-        return look ? { color: new vscode.ThemeColor(look.color) } : undefined;
-      },
-    }));
     this.tree = vscode.window.createTreeView(VIEW_ID, { treeDataProvider: this.makeTreeData(), showCollapseAll: true });
     this.disposables.push(this.tree, this.treeChanged);
     this.disposables.push(this.tree.onDidChangeCheckboxState((event) => {
@@ -188,13 +168,11 @@ export class Review {
           return item;
         }
         const file = node.file;
-        const look = KIND_LOOKS[file.kind] ?? KIND_LOOKS.changed;
         const item = new vscode.TreeItem(path.posix.basename(file.path));
         const folder = path.posix.dirname(file.path);
         const from = file.oldPath ? `from ${file.oldPath}` : "";
         item.description = [folder === "." ? "" : folder, from].filter(Boolean).join("  ");
-        item.iconPath = new vscode.ThemeIcon(look.icon, new vscode.ThemeColor(look.color));
-        item.resourceUri = vscode.Uri.from({ scheme: ROW_SCHEME, path: `/${node.repo.name}/${file.path}`, query: file.kind });
+        setRowLook(item, file.kind, `/review/${node.repo.name}/${file.path}`);
         item.tooltip = file.oldPath ? `${file.oldPath} -> ${file.path} (renamed)` : `${file.path} (${file.kind})`;
         item.checkboxState = this.viewed.has(viewedKey(node.repo, file))
           ? { state: vscode.TreeItemCheckboxState.Checked, tooltip: "Viewed" }
@@ -321,18 +299,6 @@ export class Review {
     return text.content;
   }
 
-  /** The first line (from 0) where the editor's text differs from the text before the branch. */
-  private firstChangedLine(node: ReviewNode, document: vscode.TextDocument): number {
-    const before = node.file!.kind === "deleted" ? null : this.readBefore(node);
-    if (!before) return 0;
-    const beforeLines = before.split(/\r?\n/);
-    const lastLine = document.lineCount - 1;
-    for (let line = 0; line <= lastLine; line++) {
-      if (line >= beforeLines.length || document.lineAt(line).text !== beforeLines[line]) return line;
-    }
-    return lastLine;
-  }
-
   private uriOf(node: ReviewNode): vscode.Uri {
     return node.file!.kind === "deleted"
       ? vscode.Uri.from({ scheme: DELETED_FILE_SCHEME, path: `/${node.repo.name}/${node.file!.path}` })
@@ -346,9 +312,8 @@ export class Review {
     if (this.tree?.visible) void this.tree.reveal(node, { select: true, focus: false }).then(undefined, () => {});
     // Left alone, the cursor ended on the last line of a change (Cursor 3.34): wait for the diff, then place it.
     await this.showDiff(node, uri);
-    const position = new vscode.Position(this.firstChangedLine(node, editor.document), 0);
-    editor.selection = new vscode.Selection(position, position);
-    editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    const before = node.file!.kind === "deleted" ? null : this.readBefore(node);
+    placeCursor(editor, firstChangedLine(before ?? null, editor.document));
   }
 
   /** The next file not ticked Viewed (or the previous file), in the panel's order. */

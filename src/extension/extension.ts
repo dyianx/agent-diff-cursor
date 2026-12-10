@@ -35,6 +35,8 @@ import {
 } from "../shared/common";
 import { Compare, findCompareForFolders, getCompareFolder, getComparesFolder, isInside, listCompares, readCompare, saveCompare } from "../shared/compares";
 import { findCursorApp, installPatch, readPatchState } from "../cli/patcher";
+import { AgentChanges } from "./agent-changes";
+import { registerRowColours } from "./file-rows";
 import { Review, closeReviewWindow, findUnsavedInReview, revertDocuments } from "./review";
 import { SavedDiffs, getWindowKey } from "./saved-diffs";
 
@@ -50,6 +52,8 @@ let log: vscode.OutputChannel;
 let savedDiffs: SavedDiffs | undefined;
 /** The branch review this window shows, if any. */
 let review: Review | undefined;
+/** The Agent Changes panel. */
+let agentChanges: AgentChanges | undefined;
 
 /** One task at a time: the CLI's requests and the snapshot checks never run halfway through each other. */
 let turn: Promise<unknown> = Promise.resolve();
@@ -91,8 +95,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand(DIFFS_CHANGED_COMMAND, () => {
     savedDiffs?.checkSoon();
     review?.diffsChanged();
+    agentChanges?.refreshSoon();
   }));
   if (!isDiffCodeReady) return;
+  context.subscriptions.push(registerRowColours());
+  agentChanges = new AgentChanges(runPatchCommand, log);
+  context.subscriptions.push(agentChanges);
+  agentChanges.start();
   await savedDiffs.start();
   const compare = findCompareForFolders(getOpenFolders(), getWindowKey());
   if (compare) await showReview(compare, false);
@@ -398,6 +407,7 @@ async function handleRequest(request: WindowRequest): Promise<unknown> {
         savedDiffs?.markShown(request.path);
         // Cursor shows one diff per file, so this agent diff replaced the review's, if any.
         review?.agentDiffShown(request.path);
+        agentChanges?.refreshSoon();
       }
       if (request.open && result.changed) {
         await vscode.window.showTextDocument(uri, { preview: true, preserveFocus: true });

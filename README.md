@@ -127,6 +127,13 @@ What the hooks do for each edit:
 Several edits in a row are fine. If a file still has a diff on screen, a new `snapshot` keeps the
 first one, so the hunks cover all the edits. Hunks you already kept stay kept.
 
+**The Agent Changes panel.** While some agent edit waits for Keep or Undo, the Explorer shows an
+**Agent Changes** panel that lists those files: a green plus for a file the agent created, a light
+blue pencil for a changed one. Click a file to open it at its first change. Each row has **Undo**
+and **Keep** buttons when you point at it, and the panel's title bar has **Undo All** (it asks
+first) and **Keep All**. The panel hides once every edit is kept or undone. Cursor's own agent
+edits are not listed; they stay in Cursor's chat.
+
 Diffs still waiting for review come back after a window reload or after you close and start
 Cursor again, in the window that showed them. A file that changed meanwhile (another branch, a
 stash) gets its diff back at a later start, once it holds the agent's text again; diffs not

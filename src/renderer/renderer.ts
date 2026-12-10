@@ -421,7 +421,7 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   // as the user types outside the hunks. Review diffs are only marked, without text: git keeps theirs.
   disposables.push(commandsRegistry.registerCommand("_agentDiff.originals", () => {
     const inlineDiffs = getService("inlineDiffs");
-    const originals: { path: string; original: string; isReview?: boolean }[] = [];
+    const originals: { path: string; original: string; isReview?: boolean; diffId?: string; isNewFile?: boolean }[] = [];
     for (const diff of inlineDiffs.diffInfos) {
       if (!ourDiffs.has(diff.diffId)) continue;
       if (reviewDiffs.has(diff.diffId)) {
@@ -430,9 +430,24 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
       }
       const handler = inlineDiffs.getHandlerByDiffId(diff.diffId);
       if (!handler) continue;
-      originals.push({ path: diff.uri.fsPath, original: handler.inlineDiff.originalTextLines.join("\n") });
+      const lines: string[] = handler.inlineDiff.originalTextLines;
+      originals.push({ path: diff.uri.fsPath, original: lines.join("\n"), diffId: diff.diffId, isNewFile: lines.length === 0 });
     }
     return originals;
+  }));
+
+  // Keep File and Undo File for the Agent Changes panel: the same service methods Cursor's own
+  // buttons end in, so Undo saves the file (or deletes a file the agent created) as usual.
+  const isAgentDiff = (diffId: unknown) => typeof diffId === "string" && ourDiffs.has(diffId) && !reviewDiffs.has(diffId);
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.keepFile", async (_accessor: any, diffId: string) => {
+    if (!isAgentDiff(diffId)) return { done: false };
+    await getService("inlineDiffs").acceptDiff(diffId);
+    return { done: true };
+  }));
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.undoFile", async (_accessor: any, diffId: string) => {
+    if (!isAgentDiff(diffId)) return { done: false };
+    await getService("inlineDiffs").rejectDiff(diffId);
+    return { done: true };
   }));
 
   // Ending a review closes its window. Cursor's "Close Window" command can ask "Are you sure?"
