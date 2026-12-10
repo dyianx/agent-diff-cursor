@@ -4,8 +4,8 @@
 // data folder, passes them to the diff code's commands, and writes the answers back as files.
 // See the folder layout in common.ts.
 //
-// It also brings back the agent diffs a reload or restart lost (saved-diffs.ts), and, in a
-// branch review window, shows the review (review.ts).
+// It also brings back the agent diffs a reload or restart lost (saved-diffs.ts), and shows a
+// branch review when this window has its folder open (review.ts).
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -31,9 +31,9 @@ import {
   makePrivateFolder,
   writeJsonFile,
 } from "../shared/common";
-import { Compare, findCompareForFolder } from "../shared/compares";
+import { Compare, findCompareForFolders, getComparesFolder, isInside, listCompares, readCompare } from "../shared/compares";
 import { findCursorApp, installPatch, readPatchState } from "../cli/patcher";
-import { closeReviewWindow, startReview } from "./review";
+import { Review, closeReviewWindow } from "./review";
 import { SavedDiffs } from "./saved-diffs";
 
 /** Safety net for missed file events: fs.watch on Windows can merge or drop them. */
@@ -46,8 +46,8 @@ let stopWindow: (() => void) | undefined;
 let problems: string[] = [];
 let log: vscode.OutputChannel;
 let savedDiffs: SavedDiffs | undefined;
-/** Set when this window is a branch review. */
-let review: Compare | undefined;
+/** The branch review this window shows, if any. */
+let review: Review | undefined;
 
 /** One task at a time: the CLI's requests and the snapshot checks never run halfway through each other. */
 let turn: Promise<unknown> = Promise.resolve();
@@ -78,9 +78,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
   const isDiffCodeReady = patchVersion === PATCH_VERSION && problems.length === 0;
 
-  const folders = getOpenFolders();
-  review = folders.length === 1 ? findCompareForFolder(folders[0]) : undefined;
-
   const window = startTakingRequests(patchVersion, log);
   stopWindow = window.stop;
   context.subscriptions.push({ dispose: stop });
@@ -91,8 +88,30 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // The diff code calls this when diffs change.
   context.subscriptions.push(vscode.commands.registerCommand(DIFFS_CHANGED_COMMAND, () => savedDiffs?.checkSoon()));
   if (!isDiffCodeReady) return;
-  if (review) await startReview(review, context, runPatchCommand, log);
-  else await savedDiffs.start();
+  await savedDiffs.start();
+  const compare = findCompareForFolders(getOpenFolders());
+  if (compare) await showReview(compare, false);
+}
+
+/** Show a branch review in this window. One review at a time per window. */
+async function showReview(compare: Compare, isNew: boolean): Promise<void> {
+  if (review) {
+    if (review.compare.id === compare.id) return;
+    throw new Error(`This window already shows the review of ${review.compare.source}. End it first.`);
+  }
+  const started = new Review(compare, runPatchCommand, log, () => {
+    if (review === started) review = undefined;
+  });
+  review = started;
+  await started.start(isNew);
+}
+
+/** A review folder the command line named: it must be in the data folder's compares folder. */
+function readReviewFromRequest(requestPath: unknown): { folder: string; compare: Compare } {
+  if (typeof requestPath !== "string" || !isInside(requestPath, getComparesFolder())) throw new Error("path must be a review folder.");
+  const compare = readCompare(requestPath);
+  if (!compare) throw new Error("No review in that folder.");
+  return { folder: requestPath, compare };
 }
 
 /**
@@ -346,14 +365,28 @@ async function handleRequest(request: WindowRequest): Promise<unknown> {
       return result;
     }
     case "openFolder": {
-      // Only branch review folders: the CLI uses this to open a review next to this window.
-      if (typeof request.path !== "string" || !findCompareForFolder(request.path)) throw new Error("Only branch review folders can be opened this way.");
-      await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(request.path), { forceNewWindow: true });
+      // Only the copies of branch reviews: the CLI uses this to open a review next to this window.
+      const isReviewCopy = typeof request.path === "string" && listCompares().some(({ compare }) =>
+        compare?.mode === "worktree" && !compare.ended && isInside(request.path!, compare.root) && isInside(compare.root, request.path!));
+      if (!isReviewCopy) throw new Error("Only branch review folders can be opened this way.");
+      await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(request.path!), { forceNewWindow: true });
       return { opened: true };
     }
+    case "startReview": {
+      const { compare } = readReviewFromRequest(request.path);
+      if (compare.ended || !getOpenFolders().some((folder) => isInside(compare.root, folder))) throw new Error("This window doesn't have that review's folder open.");
+      // Not awaited: opening the first file can take a while, and the CLI is waiting.
+      void showReview(compare, true).catch((error) => void vscode.window.showErrorMessage(`Agent Diff: ${errorMessage(error)}`));
+      return { started: true };
+    }
+    case "endReview": {
+      const { compare } = readReviewFromRequest(request.path);
+      if (review && review.compare.id === compare.id) await review.stop();
+      return { ended: true };
+    }
     case "closeWindow": {
-      if (!review) throw new Error("Only a branch review window can be closed this way.");
-      const compare = review;
+      if (!review || review.compare.mode !== "worktree") throw new Error("Only a branch review window can be closed this way.");
+      const compare = review.compare;
       // After the answer is written, so the CLI hears back before this window goes.
       setTimeout(() => void closeReviewWindow(compare, log), 300);
       return { closing: true };

@@ -18,9 +18,10 @@
   "contributes": {
     "commands": [
       { "command": "agentDiff.reviewFiles", "title": "Review Files", "category": "Agent Diff", "icon": "$(git-compare)" },
-      { "command": "agentDiff.nextReviewFile", "title": "Next Review File", "category": "Agent Diff", "icon": "$(arrow-down)" },
+      { "command": "agentDiff.nextReviewFile", "title": "Next Unviewed Review File", "category": "Agent Diff", "icon": "$(arrow-down)" },
       { "command": "agentDiff.previousReviewFile", "title": "Previous Review File", "category": "Agent Diff", "icon": "$(arrow-up)" },
-      { "command": "agentDiff.endReview", "title": "End Review", "category": "Agent Diff", "icon": "$(close)" }
+      { "command": "agentDiff.endReview", "title": "End Review", "category": "Agent Diff", "icon": "$(close)" },
+      { "command": "agentDiff.openReviewFile", "title": "Open Review File", "category": "Agent Diff" }
     ],
     "keybindings": [
       { "command": "agentDiff.nextReviewFile", "key": "alt+f5", "when": "agentDiff.isReview" },
@@ -31,11 +32,18 @@
         { "command": "agentDiff.reviewFiles", "when": "agentDiff.isReview" },
         { "command": "agentDiff.nextReviewFile", "when": "agentDiff.isReview" },
         { "command": "agentDiff.previousReviewFile", "when": "agentDiff.isReview" },
-        { "command": "agentDiff.endReview", "when": "agentDiff.isReview" }
+        { "command": "agentDiff.endReview", "when": "agentDiff.isReview" },
+        { "command": "agentDiff.openReviewFile", "when": "false" }
       ],
-      "editor/title": [
-        { "command": "agentDiff.previousReviewFile", "group": "navigation@90", "when": "agentDiff.isReview" },
-        { "command": "agentDiff.nextReviewFile", "group": "navigation@91", "when": "agentDiff.isReview" }
+      "view/title": [
+        { "command": "agentDiff.previousReviewFile", "when": "view == agentDiff.review", "group": "navigation@1" },
+        { "command": "agentDiff.nextReviewFile", "when": "view == agentDiff.review", "group": "navigation@2" },
+        { "command": "agentDiff.endReview", "when": "view == agentDiff.review", "group": "navigation@3" }
+      ]
+    },
+    "views": {
+      "explorer": [
+        { "id": "agentDiff.review", "name": "Review", "when": "agentDiff.isReview", "icon": "$(git-compare)" }
       ]
     }
   }

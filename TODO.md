@@ -4,7 +4,8 @@ The goal: every change an agent makes shows in Cursor as a diff you can keep or 
 
 ## Comments on branch reviews
 
-- An "Add comment to this line" action in a review window.
+- An "Add comment to this line" action in a review window, kept with the review like the
+  Viewed ticks.
 - Post the comments to the pull request on GitHub or Bitbucket, through their APIs.
 
 ## Changes that don't show yet

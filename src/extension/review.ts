@@ -1,163 +1,374 @@
-// A branch review window ("agent-diff compare"). Its folder is a git worktree holding the
-// destination branch with the source branch merged in (see src/shared/compares.ts). Each changed
-// file shows as an inline diff against the destination, without Keep / Undo buttons: the review
-// is for reading. A status bar item lists the files and ends the review.
+// A branch review ("agent-diff compare") in this Cursor window. See src/shared/compares.ts.
+//
+// Each changed file shows as inline diffs against where the branch split off, with Cursor's
+// own arrows between changes and its file bar (file arrows, Review Next File), but without
+// Keep / Undo: the changes are already in the branch. A "Review" panel in the Explorer lists
+// the files by repository, each with a Viewed tick.
 import { spawn } from "node:child_process";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { PATCH_COMMANDS, ShowResult, toComparablePath } from "../shared/common";
-import { Compare, ComparedFile, listReviewEdits, runGit, saveCompare } from "../shared/compares";
+import { PATCH_COMMANDS, ShowResult } from "../shared/common";
+import {
+  Compare,
+  ComparedFile,
+  ReviewedRepo,
+  findReviewFile,
+  fullPathOf,
+  getCompareFolder,
+  isInside,
+  listReviewEdits,
+  readCompare,
+  removeCompare,
+  runGit,
+  saveCompare,
+  switchBack,
+  viewedKey,
+} from "../shared/compares";
 import { readTextOrSkipReason } from "../shared/snapshots";
 import { CallDiffCode } from "./saved-diffs";
 
 /**
- * A file the merge deletes has no file to show a diff on. It opens as an empty page with this
- * scheme instead, with an inline diff on top, so all its lines show as removed (red).
+ * A file the branch deletes has no file to show a diff on. It opens as an empty page with this
+ * scheme instead, with an inline diff on top, so all its lines show as removed (red). The path
+ * is "/<repo name>/<file path>".
  */
 const DELETED_FILE_SCHEME = "agent-diff-deleted";
+const VIEW_ID = "agentDiff.review";
+/**
+ * Cursor's file bar shows its file arrows and Review Next File only when several files have
+ * diffs, so a review adds every file's diff at the start. Bigger reviews add a file's diff when
+ * it opens, to keep the window quick.
+ */
+const SHOW_ALL_UP_TO = 300;
 
-export async function startReview(compare: Compare, context: vscode.ExtensionContext, callDiffCode: CallDiffCode, log: vscode.OutputChannel): Promise<void> {
-  void vscode.commands.executeCommand("setContext", "agentDiff.isReview", true);
-  const toFull = (file: ComparedFile) => path.join(compare.worktree, ...file.path.split("/"));
-  const readFromDestination = (file: ComparedFile): Buffer | null => {
-    const result = runGit(compare.worktree, ["show", `${compare.destinationCommit}:${file.path}`]);
-    return result.ok ? result.output : null;
-  };
+type ReviewNode = { repo: ReviewedRepo; file?: ComparedFile };
 
-  try {
-    await callDiffCode(PATCH_COMMANDS.reviewMode);
-  } catch (error) {
-    // Keep / Undo would still work. They only change this throwaway copy, but say so.
-    const message = error instanceof Error ? error.message : String(error);
-    log.appendLine(`Review mode failed: ${message}`);
-    void vscode.window.showWarningMessage(`Agent Diff: ${message} The Keep / Undo buttons only change this review's copy.`);
+const KIND_LETTERS = { added: "A", changed: "M", deleted: "D" } as const;
+
+export class Review {
+  private readonly disposables: vscode.Disposable[] = [];
+  private readonly shownFiles = new Set<string>();
+  private readonly viewed: Set<string>;
+  private readonly treeChanged = new vscode.EventEmitter<ReviewNode | undefined>();
+  private tree?: vscode.TreeView<ReviewNode>;
+  private statusItem?: vscode.StatusBarItem;
+  private isStopped = false;
+
+  constructor(
+    readonly compare: Compare,
+    private readonly callDiffCode: CallDiffCode,
+    private readonly log: vscode.OutputChannel,
+    /** Called once the review no longer shows in this window. */
+    private readonly onStopped: () => void,
+  ) {
+    this.viewed = new Set(compare.viewed ?? []);
+    // The panel needs the same node objects every time it asks.
+    this.repoNodes = compare.repos.map((repo) => ({ repo }));
+    this.fileNodes = new Map(compare.repos.map((repo) => [repo, repo.files.map((file) => ({ repo, file }))]));
   }
 
-  // Show a file's diff when it opens. Cursor keeps diffs only while the window lives, so after a
-  // reload they come back the same way.
-  const shownFiles = new Set<string>();
-  const showDiff = async (document: vscode.TextDocument) => {
-    const uri = document.uri;
-    const file = uri.scheme === DELETED_FILE_SCHEME
-      ? compare.files.find((candidate) => candidate.kind === "deleted" && `/${candidate.path}` === uri.path)
-      : uri.scheme === "file"
-        ? compare.files.find((candidate) => candidate.kind !== "deleted" && toComparablePath(toFull(candidate)) === toComparablePath(uri.fsPath))
-        : undefined;
-    if (!file || shownFiles.has(file.path)) return;
-    shownFiles.add(file.path);
+  private readonly repoNodes: ReviewNode[];
+  private readonly fileNodes: Map<ReviewedRepo, ReviewNode[]>;
+
+  private get files(): ReviewNode[] {
+    return this.compare.repos.flatMap((repo) => this.fileNodes.get(repo)!);
+  }
+
+  private nodeFor(repo: ReviewedRepo, file: ComparedFile): ReviewNode {
+    return this.fileNodes.get(repo)!.find((node) => node.file === file) ?? { repo, file };
+  }
+
+  /** `isNew`: the review was just started, so open its panel and first file. */
+  async start(isNew: boolean): Promise<void> {
+    void vscode.commands.executeCommand("setContext", "agentDiff.isReview", true);
+
+    // Registered before the first diff is shown, so a deleted file's empty page can open.
+    this.disposables.push(vscode.workspace.registerTextDocumentContentProvider(DELETED_FILE_SCHEME, { provideTextDocumentContent: () => "" }));
+    this.disposables.push(vscode.workspace.onDidOpenTextDocument((document) => void this.showDiffFor(document.uri)));
+    for (const document of vscode.workspace.textDocuments) void this.showDiffFor(document.uri);
+    if (this.files.length <= SHOW_ALL_UP_TO) {
+      // One at a time, so the window stays quick; Cursor loads each file to compare it.
+      void (async () => {
+        for (const node of this.files) await this.showDiff(node, this.uriOf(node));
+      })();
+    }
+    this.disposables.push(vscode.window.onDidChangeActiveTextEditor(() => this.tellDiffCodeAboutActiveEditor()));
+    this.tellDiffCodeAboutActiveEditor();
+
+    this.tree = vscode.window.createTreeView(VIEW_ID, { treeDataProvider: this.makeTreeData(), showCollapseAll: true });
+    this.disposables.push(this.tree, this.treeChanged);
+    this.disposables.push(this.tree.onDidChangeCheckboxState((event) => {
+      for (const [node, state] of event.items) {
+        const files = node.file ? [node] : this.fileNodes.get(node.repo)!;
+        for (const item of files) {
+          const key = viewedKey(item.repo, item.file!);
+          if (state === vscode.TreeItemCheckboxState.Checked) this.viewed.add(key);
+          else this.viewed.delete(key);
+        }
+      }
+      this.saveViewed();
+    }));
+
+    this.statusItem = vscode.window.createStatusBarItem("agentDiff.review", vscode.StatusBarAlignment.Left, 1000);
+    this.statusItem.name = "Agent Diff review";
+    this.statusItem.command = "agentDiff.reviewFiles";
+    this.disposables.push(this.statusItem);
+    this.updateCounts();
+    this.statusItem.show();
+
+    const register = (name: string, run: (...args: any[]) => Promise<void>) => this.disposables.push(vscode.commands.registerCommand(name, async (...args: any[]) => {
+      try {
+        await run(...args);
+      } catch (error) {
+        void vscode.window.showErrorMessage(`Agent Diff: ${error instanceof Error ? error.message : error}`);
+      }
+    }));
+    register("agentDiff.reviewFiles", () => this.pickFile());
+    register("agentDiff.nextReviewFile", () => this.openNext(1));
+    register("agentDiff.previousReviewFile", () => this.openNext(-1));
+    register("agentDiff.openReviewFile", (node: ReviewNode) => (node?.file ? this.openFile(node) : Promise.resolve()));
+    register("agentDiff.endReview", () => this.end());
+
+    if (isNew || (this.compare.mode === "worktree" && vscode.window.visibleTextEditors.length === 0)) {
+      void vscode.commands.executeCommand(`${VIEW_ID}.focus`);
+      const first = this.files.find((node) => node.file!.kind !== "deleted") ?? this.files[0];
+      if (first) await this.openFile(first);
+    }
+    const total = this.files.length;
+    this.log.appendLine(`Reviewing ${this.compare.source} (${this.compare.mode}): ${total} file(s) in ${this.compare.repos.map((repo) => repo.name).join(", ")}`);
+  }
+
+  private makeTreeData(): vscode.TreeDataProvider<ReviewNode> {
+    const isMulti = this.compare.repos.length > 1;
+    return {
+      onDidChangeTreeData: this.treeChanged.event,
+      getChildren: (node) => {
+        if (node) return node.file ? [] : this.fileNodes.get(node.repo)!;
+        return isMulti ? this.repoNodes : this.files;
+      },
+      getTreeItem: (node) => {
+        if (!node.file) {
+          const item = new vscode.TreeItem(node.repo.name, vscode.TreeItemCollapsibleState.Expanded);
+          const viewedCount = node.repo.files.filter((file) => this.viewed.has(viewedKey(node.repo, file))).length;
+          item.description = `${node.repo.source} → ${node.repo.destination}  ${viewedCount}/${node.repo.files.length}`;
+          item.iconPath = new vscode.ThemeIcon("repo");
+          item.tooltip = `${node.repo.repo}\n${node.repo.source} compared with ${node.repo.destination}`;
+          return item;
+        }
+        const file = node.file;
+        const item = new vscode.TreeItem(path.posix.basename(file.path));
+        const folder = path.posix.dirname(file.path);
+        item.description = `${KIND_LETTERS[file.kind]}${folder === "." ? "" : `  ${folder}`}`;
+        item.resourceUri = vscode.Uri.file(fullPathOf(node.repo, file));
+        item.tooltip = `${file.path} (${file.kind})`;
+        item.checkboxState = this.viewed.has(viewedKey(node.repo, file))
+          ? { state: vscode.TreeItemCheckboxState.Checked, tooltip: "Viewed" }
+          : { state: vscode.TreeItemCheckboxState.Unchecked, tooltip: "Mark as viewed" };
+        item.command = { command: "agentDiff.openReviewFile", title: "Open", arguments: [node] };
+        return item;
+      },
+      getParent: (node) => (node.file && isMulti ? this.repoNodes.find((repoNode) => repoNode.repo === node.repo) : undefined),
+    };
+  }
+
+  private updateCounts(): void {
+    const total = this.files.length;
+    const viewedCount = this.files.filter((node) => this.viewed.has(viewedKey(node.repo, node.file!))).length;
+    if (this.statusItem) {
+      this.statusItem.text = `$(git-compare) ${this.compare.source} ${viewedCount}/${total} viewed`;
+      this.statusItem.tooltip = `Reviewing ${this.compare.source} in ${this.compare.repos.map((repo) => repo.name).join(", ")}. Click to pick a file or end the review.`;
+    }
+    if (this.tree) this.tree.description = `${this.compare.source}: ${viewedCount}/${total} viewed`;
+  }
+
+  private saveViewed(): void {
+    // Read it again first: the command line may have ended the review meanwhile.
+    const latest = readCompare(getCompareFolder(this.compare.id)) ?? this.compare;
+    this.compare.viewed = [...this.viewed];
+    try {
+      saveCompare({ ...latest, viewed: this.compare.viewed });
+    } catch (error) {
+      this.log.appendLine(`Could not save the Viewed ticks: ${error instanceof Error ? error.message : error}`);
+    }
+    this.updateCounts();
+    this.treeChanged.fire(undefined);
+  }
+
+  private findNode(uri: vscode.Uri): ReviewNode | undefined {
+    if (uri.scheme === DELETED_FILE_SCHEME) {
+      for (const repo of this.compare.repos) {
+        const prefix = `/${repo.name}/`;
+        if (!uri.path.startsWith(prefix)) continue;
+        const file = repo.files.find((candidate) => candidate.kind === "deleted" && candidate.path === uri.path.slice(prefix.length));
+        if (file) return this.nodeFor(repo, file);
+      }
+      return undefined;
+    }
+    const found = uri.scheme === "file" ? findReviewFile(this.compare, uri.fsPath) : undefined;
+    return found ? this.nodeFor(found.repo, found.file) : undefined;
+  }
+
+  private tellDiffCodeAboutActiveEditor(): void {
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    const isReviewFile = Boolean(uri && this.findNode(uri));
+    void this.callDiffCode(PATCH_COMMANDS.reviewActive, isReviewFile).catch(() => {});
+  }
+
+  private async showDiffFor(uri: vscode.Uri): Promise<void> {
+    const node = this.findNode(uri);
+    if (node) await this.showDiff(node, uri);
+  }
+
+  /** Show a file's diff. Cursor keeps diffs only while the window lives, so after a reload they are shown again. */
+  private async showDiff(node: ReviewNode, uri: vscode.Uri): Promise<void> {
+    if (this.isStopped) return;
+    const { repo, file } = node as Required<ReviewNode>;
+    const key = viewedKey(repo, file);
+    if (this.shownFiles.has(key)) return;
+    this.shownFiles.add(key);
     let before: string | null = null;
     if (file.kind !== "added") {
-      const bytes = readFromDestination(file);
-      const text = bytes ? readTextOrSkipReason(bytes, file.path) : { skipReason: "git could not read it" };
+      const result = runGit(repo.repo, ["show", `${repo.baseCommit}:${file.path}`]);
+      const text = result.ok ? readTextOrSkipReason(result.output, file.path) : { skipReason: "git could not read it" };
       if ("skipReason" in text) {
-        log.appendLine(`No diff for ${file.path}: ${text.skipReason}`);
+        this.log.appendLine(`No diff for ${key}: ${text.skipReason}`);
         return;
       }
       before = text.content;
     }
     try {
-      await callDiffCode<ShowResult>(PATCH_COMMANDS.show, document.uri, before, { review: true });
+      await this.callDiffCode<ShowResult>(PATCH_COMMANDS.show, uri, before, { review: true });
     } catch (error) {
-      shownFiles.delete(file.path);
-      log.appendLine(`Could not show ${file.path}: ${error instanceof Error ? error.message : error}`);
+      this.shownFiles.delete(key);
+      this.log.appendLine(`Could not show ${key}: ${error instanceof Error ? error.message : error}`);
     }
-  };
-  context.subscriptions.push(vscode.workspace.onDidOpenTextDocument((document) => void showDiff(document)));
+  }
 
-  // Registered before the first diff is shown, so a deleted file's empty page can open.
-  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(DELETED_FILE_SCHEME, {
-    provideTextDocumentContent: () => "",
-  }));
-  for (const document of vscode.workspace.textDocuments) void showDiff(document);
+  private uriOf(node: ReviewNode): vscode.Uri {
+    return node.file!.kind === "deleted"
+      ? vscode.Uri.from({ scheme: DELETED_FILE_SCHEME, path: `/${node.repo.name}/${node.file!.path}` })
+      : vscode.Uri.file(fullPathOf(node.repo, node.file!));
+  }
 
-  const openFile = async (file: ComparedFile) => {
-    if (file.kind === "deleted") {
-      await vscode.window.showTextDocument(vscode.Uri.from({ scheme: DELETED_FILE_SCHEME, path: `/${file.path}` }), { preview: false });
+  private async openFile(node: ReviewNode): Promise<void> {
+    await vscode.window.showTextDocument(this.uriOf(node), { preview: false });
+    if (this.tree?.visible) void this.tree.reveal(node, { select: true, focus: false }).then(undefined, () => {});
+  }
+
+  /** The next file not ticked Viewed (or the previous file), in the panel's order. */
+  private async openNext(step: 1 | -1): Promise<void> {
+    const files = this.files;
+    if (files.length === 0) return;
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    const current = uri ? this.findNode(uri) : undefined;
+    let index = current ? files.indexOf(current) : -1;
+    for (let tries = 0; tries < files.length; tries++) {
+      index = (index + step + files.length) % files.length;
+      const node = files[index];
+      if (step === -1 || !this.viewed.has(viewedKey(node.repo, node.file!))) return this.openFile(node);
+    }
+    return this.openFile(files[(index + step + files.length) % files.length]);
+  }
+
+  private async pickFile(): Promise<void> {
+    type Item = vscode.QuickPickItem & { node?: ReviewNode; end?: boolean };
+    const items: Item[] = [];
+    for (const repo of this.compare.repos) {
+      if (this.compare.repos.length > 1) items.push({ label: repo.name, kind: vscode.QuickPickItemKind.Separator });
+      for (const file of repo.files) {
+        const isViewed = this.viewed.has(viewedKey(repo, file));
+        items.push({ label: `${isViewed ? "$(check)" : "$(circle-large-outline)"} ${file.path}`, description: file.kind, node: this.nodeFor(repo, file) });
+      }
+    }
+    items.push({ label: "", kind: vscode.QuickPickItemKind.Separator });
+    const endDescription = this.compare.mode === "in-place" ? "switch the branches back" : "close this window and delete the copy";
+    items.push({ label: "$(close) End review", description: endDescription, end: true });
+    const picked = await vscode.window.showQuickPick(items, { title: `Review of ${this.compare.source}: ${this.files.length} file(s)`, placeHolder: "Open a changed file" });
+    if (!picked) return;
+    if (picked.node) await this.openFile(picked.node);
+    else if (picked.end) await this.end();
+  }
+
+  /** End Review: switch the branches back (in place), or close the window and delete the copy. */
+  async end(): Promise<void> {
+    const inReview = (uri: vscode.Uri) => uri.scheme === "file" && this.compare.repos.some((repo) => isInside(uri.fsPath, repo.folder));
+    const unsaved = vscode.workspace.textDocuments.filter((document) => document.isDirty && inReview(document.uri));
+    const edits = listReviewEdits(this.compare);
+    if (this.compare.mode === "in-place") {
+      if (unsaved.length > 0) {
+        void vscode.window.showWarningMessage(`Agent Diff: save or undo your changes to ${unsaved.map((document) => path.basename(document.uri.fsPath)).join(", ")} first. Ending the review switches the branches back.`);
+        return;
+      }
+      if (edits.length > 0) {
+        const answer = await vscode.window.showWarningMessage(
+          `These files have changes that are not committed: ${edits.slice(0, 5).join(", ")}${edits.length > 5 ? ", ..." : ""}. End Review switches each repository back to the branch it was on; git keeps the changes when it can, and stops when it can't.`,
+          { modal: true },
+          "End Review",
+        );
+        if (answer !== "End Review") return;
+      }
+      this.log.appendLine(`Ending the review of ${this.compare.source}.`);
+      saveCompare({ ...(readCompare(getCompareFolder(this.compare.id)) ?? this.compare), ended: true });
+      // Remove the diffs first, so switching branches doesn't look like edits to them.
+      await this.stop();
+      const problems = switchBack(this.compare);
+      if (problems.length > 0) {
+        void vscode.window.showWarningMessage(`Agent Diff: the review ended, but ${problems.join("; ")}`);
+      } else {
+        const back = this.compare.repos.map((repo) => `${repo.name} → ${repo.previousHead?.name ?? "?"}`).join(", ");
+        void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended. Switched back: ${back}.`);
+      }
+      const problem = removeCompare(getCompareFolder(this.compare.id), this.compare);
+      if (problem) this.log.appendLine(problem);
       return;
     }
-    await vscode.window.showTextDocument(vscode.Uri.file(toFull(file)), { preview: false });
-  };
-
-  const fileOfActiveEditor = () => {
-    const active = vscode.window.activeTextEditor?.document.uri;
-    if (!active) return -1;
-    return compare.files.findIndex((file) => active.scheme === DELETED_FILE_SCHEME
-      ? `/${file.path}` === active.path
-      : toComparablePath(toFull(file)) === toComparablePath(active.fsPath));
-  };
-
-  const title = `${compare.source} → ${compare.destination}`;
-  const pickFile = async () => {
-    const endItem = { label: "$(close) End review", description: "close this window and delete the review copy", file: undefined };
-    const items = compare.files.map((file) => ({ label: file.path, description: file.kind, file }));
-    const picked = await vscode.window.showQuickPick([...items, endItem], { title: `Review of ${title}: ${compare.files.length} file(s)`, placeHolder: "Open a changed file" });
-    if (!picked) return;
-    if (picked.file) await openFile(picked.file);
-    else await endReview(compare, log);
-  };
-
-  const register = (name: string, run: () => Promise<void>) => context.subscriptions.push(vscode.commands.registerCommand(name, async () => {
-    try {
-      await run();
-    } catch (error) {
-      void vscode.window.showErrorMessage(`Agent Diff: ${error instanceof Error ? error.message : error}`);
+    const changed = [...new Set([...edits, ...unsaved.map((document) => path.basename(document.uri.fsPath))])];
+    if (changed.length > 0) {
+      const answer = await vscode.window.showWarningMessage(
+        `You changed ${changed.length} file(s) in this review: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", ..." : ""}. Ending the review deletes those changes.`,
+        { modal: true },
+        "End Review",
+      );
+      if (answer !== "End Review") return;
     }
-  }));
-  register("agentDiff.reviewFiles", pickFile);
-  register("agentDiff.nextReviewFile", async () => openFile(compare.files[(fileOfActiveEditor() + 1) % compare.files.length]));
-  register("agentDiff.previousReviewFile", async () => {
-    const index = fileOfActiveEditor();
-    await openFile(compare.files[(index <= 0 ? compare.files.length : index) - 1]);
-  });
-  register("agentDiff.endReview", () => endReview(compare, log));
-
-  const statusItem = vscode.window.createStatusBarItem("agentDiff.review", vscode.StatusBarAlignment.Left, 1000);
-  statusItem.name = "Agent Diff review";
-  statusItem.text = `$(git-compare) ${title} (${compare.files.length})`;
-  statusItem.tooltip = `Reviewing ${compare.source} merged into ${compare.destination}. Click to pick a file or end the review.`;
-  statusItem.command = "agentDiff.reviewFiles";
-  statusItem.show();
-  context.subscriptions.push(statusItem);
-
-  // Start at the first file, unless Cursor brought back the editors of an earlier session.
-  if (vscode.window.visibleTextEditors.length === 0) {
-    const first = compare.files.find((file) => file.kind !== "deleted") ?? compare.files[0];
-    if (first) await openFile(first);
+    await closeReviewWindow(this.compare, this.log);
   }
-  log.appendLine(`Reviewing ${title}: ${compare.files.length} file(s) in ${compare.worktree}`);
+
+  /** Stop showing the review in this window. Changes nothing on disk. */
+  async stop(): Promise<void> {
+    if (this.isStopped) return;
+    this.isStopped = true;
+    try {
+      await this.callDiffCode(PATCH_COMMANDS.clearReview);
+    } catch (error) {
+      this.log.appendLine(`Could not remove the review's diffs: ${error instanceof Error ? error.message : error}`);
+    }
+    void vscode.commands.executeCommand("setContext", "agentDiff.isReview", false);
+    // The empty pages of deleted files mean nothing without the review.
+    const deletedFileTabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs)
+      .filter((tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === DELETED_FILE_SCHEME);
+    if (deletedFileTabs.length > 0) await vscode.window.tabGroups.close(deletedFileTabs).then(undefined, () => false);
+    for (const disposable of this.disposables.splice(0)) disposable.dispose();
+    this.onStopped();
+  }
 }
 
-/** Close the window, then delete the review copy once the window has let go of its files. */
-async function endReview(compare: Compare, log: vscode.OutputChannel): Promise<void> {
-  const inWorktree = (uri: vscode.Uri) => uri.scheme === "file" && toComparablePath(uri.fsPath).startsWith(toComparablePath(compare.worktree) + path.sep);
-  const unsaved = vscode.workspace.textDocuments.filter((document) => document.isDirty && inWorktree(document.uri));
-  const edits = [...new Set([...listReviewEdits(compare), ...unsaved.map((document) => path.relative(compare.worktree, document.uri.fsPath))])];
-  if (edits.length > 0) {
-    const answer = await vscode.window.showWarningMessage(
-      `You changed ${edits.length} file(s) in this review: ${edits.slice(0, 5).join(", ")}${edits.length > 5 ? ", ..." : ""}. Ending the review deletes those changes.`,
-      { modal: true },
-      "End Review",
-    );
-    if (answer !== "End Review") return;
-  }
-  await closeReviewWindow(compare, log);
-}
-
-/** Used by End Review and by the CLI's "compare --end". */
+/** For a review in a separate copy: close the window, then delete the copy (End Review, and the CLI's "compare --end"). */
 export async function closeReviewWindow(compare: Compare, log: vscode.OutputChannel): Promise<void> {
-  log.appendLine(`Ending the review of ${compare.source} → ${compare.destination}.`);
-  saveCompare({ ...compare, ended: true });
+  log.appendLine(`Ending the review of ${compare.source}.`);
+  const compareFolder = getCompareFolder(compare.id);
+  saveCompare({ ...(readCompare(compareFolder) ?? compare), ended: true });
   // Unsaved edits would make Cursor ask to save them while closing.
   for (const document of vscode.workspace.textDocuments) {
     if (!document.isDirty) continue;
     await vscode.window.showTextDocument(document, { preview: false });
     await vscode.commands.executeCommand("workbench.action.files.revert");
   }
-  // A small helper deletes the folder after this window (and so this process) is gone. It runs
+  // A small helper deletes the copies after this window (and so this process) is gone. It runs
   // on Cursor's own Node.js, so nothing else needs to be installed.
   const helper = path.join(__dirname, "end-review.js");
   try {
-    spawn(process.execPath, [helper, path.dirname(compare.worktree), String(process.pid)], {
+    spawn(process.execPath, [helper, compareFolder, String(process.pid)], {
       detached: true,
       stdio: "ignore",
       windowsHide: true,

@@ -1,4 +1,4 @@
-// Deletes a branch review's folder once its window has closed. Started by the review window's
+// Deletes a branch review's copies once its window has closed. Started by the review window's
 // extension, detached, as: node end-review.js <review folder> <extension host pid>.
 // Windows can't delete files a running program still has open, so it waits for the window's
 // extension host to exit, then tries a few times while Cursor lets go of the files.

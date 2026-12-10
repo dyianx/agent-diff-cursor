@@ -19,8 +19,10 @@ export const PATCH_COMMANDS = {
   clear: "_agentDiff.clear",
   list: "_agentDiff.list",
   health: "_agentDiff.health",
-  /** Hides the Keep / Undo buttons in every editor of the window, for branch reviews. */
-  reviewMode: "_agentDiff.reviewMode",
+  /** Hides the Keep / Undo buttons while the active editor shows a branch review file. */
+  reviewActive: "_agentDiff.reviewActive",
+  /** Removes every branch review diff from the window. */
+  clearReview: "_agentDiff.clearReview",
   /** The text from before of each diff this tool shows, to keep the snapshots up to date. */
   originals: "_agentDiff.originals",
   /** Closes the window without Cursor's "Close this window?" question (for End Review). */
@@ -122,8 +124,12 @@ export type RequestType =
   | "list"
   | "show"
   | "clear"
-  /** Open a folder in a new Cursor window (for branch reviews). */
+  /** Open a folder in a new Cursor window (for branch reviews in a separate copy). */
   | "openFolder"
+  /** Show the branch review in compares/<id> (path) in this window. */
+  | "startReview"
+  /** Stop showing that branch review. The CLI switches the branches back itself. */
+  | "endReview"
   /** Close this window without asking (when a branch review is ended from the CLI). */
   | "closeWindow";
 
@@ -133,7 +139,7 @@ export interface WindowRequest {
   createdAt: number;
   /** After this the CLI has given up, so the window skips the request. */
   expiresAt: number;
-  /** For "show" (required), "clear" (only this file when given) and "openFolder" (required). */
+  /** For "show" (required), "clear" (only this file when given), "openFolder", "startReview" and "endReview" (required). */
   path?: string;
   /** For "show": text of the file before the agent edited it. `null` means the file did not exist. */
   original?: string | null;

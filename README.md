@@ -148,37 +148,62 @@ other command.
 ### Reviewing a branch
 
 ```powershell
-agent-diff compare --source feature --destination main
+agent-diff compare --source feature
 ```
 
-Run it inside the repository. It shows what merging `feature` into `main` would change, the way
-a pull request does:
+Run it inside the repository. It shows what `feature` changes, the way a pull request page
+does: each changed file shows red and green lines against the commit where `feature` split off
+from the main branch (`git merge-base`). Changes made on the main branch since then don't show.
 
-1. Git merges the two in memory (`git merge-tree`). Your checkout and your branches are not
-   touched. If the merge has conflicts, it stops and lists the files; fix them first (for
-   example, merge `main` into `feature`), then compare again.
-2. It makes a copy of the repository with the merge result in it (a git worktree, in the tool's
-   data folder, never in your project), and opens it in a new Cursor window.
-3. Each changed file shows red and green lines against `main`. Each change keeps Cursor's
-   arrows and "1 of 3" to go to the next and previous change, but has no Keep / Undo buttons, and
-   their shortcuts do nothing: the changes are already in the branch. Added files are all green;
-   deleted files open as all red lines.
+1. It switches your checkout to `feature`, so the files you review are the ones you can run,
+   test and search. If you have uncommitted changes, it stops and prints the commands to put them
+   aside (`git stash push`), to run the review again, and to get them back (`git stash pop`)
+   afterwards. Or use `--worktree` (below).
+2. The Cursor window that has the folder open shows the review. Nothing new opens.
+3. Each changed file shows as inline diffs. Added files are all green; deleted files open as an
+   empty page with all their lines in red.
 
-In the review window:
+`--destination <branch>` compares with another branch instead of the main branch (`origin/HEAD`,
+then `main` or `master`). Any git name works for `--source` and `--destination`: a branch, a tag,
+a commit, or a remote branch such as `origin/feature`. A remote branch with no local branch gets
+one, like `git switch` does. It doesn't fetch; run `git fetch` first if you need the latest.
 
-- The status bar shows `feature → main (3)`. Click it, or run **Agent Diff: Review Files**, to
-  pick a file. **Alt+F5** and **Shift+Alt+F5** go to the next and previous changed file.
-- **Agent Diff: End Review** (also in that list) closes the window and deletes the copy. If you
-  changed files in it, it asks first.
+If the merge into the destination would have conflicts, it lists the files as a warning. The
+review still opens.
 
-From the command line, `agent-diff compare --end` does the same for every open review. It keeps a
-review you changed files in, unless you add `--force`.
+**Moving around.** Cursor's own controls stay:
 
-If you close a review window yourself, its copy stays until the next `compare`, which deletes it
-(unless you changed files in it).
+- the arrows and "1 of 3" on each change, to go to the next and previous change in the file;
+- the file bar above the editor, with "‹ 2 of 5 Files ›" to go to the next and previous changed
+  file, and **Review next file** at the bottom.
 
-Any git name works for `--source` and `--destination`: a branch, a tag, a commit, or a remote
-branch such as `origin/main`. It doesn't fetch; run `git fetch` first if you need the latest.
+What's gone is **Keep** and **Undo**, on the changes, in the file bar (**Keep File**, **Undo
+File**, **Keep all changes**) and in the bottom bar. Their shortcuts do nothing on review diffs:
+the changes are already in the branch.
+
+**The Review panel.** The Explorer gets a **Review** panel that lists the changed files (A added,
+M changed, D deleted), each with a **Viewed** tick, like a pull request page. The status bar shows
+`feature 2/5 viewed`. **Alt+F5** opens the next file you haven't ticked; **Shift+Alt+F5** goes to
+the previous file. The ticks are kept until the review ends.
+
+**Several repositories at once.** Run it in a folder that holds several repositories (a
+"metarepo"), and every repository that has a branch named `feature` joins the review; the others
+are left out, and it says so. Each one compares with its own main branch. The Review panel groups
+the files by repository. Useful when a feature is split into one pull request per repository.
+
+**Ending the review.** **Agent Diff: End Review** (in the panel's title bar, or the list behind the
+status bar) removes the diffs and switches each repository back to the branch it was on. If you
+have uncommitted changes, it asks first; git keeps them when it can. From the command line,
+`agent-diff compare --end` does the same for every open review, and refuses when there are
+uncommitted changes unless you add `--force`. If you stashed changes before the review, run the
+`git stash pop` it printed.
+
+**`--worktree`: review in a separate copy.** With `--worktree`, your checkout is left as it is.
+The tool makes a copy of each repository on the branch (a git worktree, in the tool's data
+folder, never in your project), and opens it in a new Cursor window. Ending the review closes the
+window and deletes the copies; if you changed files in them, it asks first. If you close the
+window yourself, the copies stay until the next `compare`, which deletes them (unless you changed
+files in them).
 
 ### Commands
 
@@ -189,8 +214,8 @@ branch such as `origin/main`. It doesn't fetch; run `git fetch` first if you nee
 | `clear [<file>...]` | Stop showing this tool's diffs and forget the snapshots. No file means all of them. |
 | `list` | List the inline diffs in each open Cursor window, marked "this tool", "review" or "Cursor". |
 | `status` | Show whether Cursor is patched, which windows are reachable, and the open branch reviews. |
-| `compare --source <ref> --destination <ref>` | Review a branch as inline diffs in a new window. |
-| `compare --end [--force]` | End the open branch reviews. |
+| `compare --source <ref> [--destination <ref>] [--worktree]` | Review a branch as inline diffs, like a pull request. In a folder of several repositories, reviews every one that has the branch. |
+| `compare --end [--force]` | End the open branch reviews: switch the branches back, or close and delete the copies. |
 | `install`, `setup`, `uninstall` | See [Install](#install), [Configure](#configure) and [Uninstall](#uninstall). |
 
 `snapshot`, `show` and `clear` never fail the agent. Problems are printed as warnings and the
@@ -243,7 +268,8 @@ Everything the tool writes, and where:
 | Snapshots of files before an agent edits them | `snapshots/` in the data folder | The "before" text of each diff. |
 | A list of changed files before each shell command | `command-runs/` in the data folder | To find out what the command changed. |
 | One folder per open Cursor window, with request and answer files | `windows/` in the data folder | How the command line talks to Cursor windows. |
-| Review copies of your repository (git worktrees) | `compares/` in the data folder | One per branch review, until it is ended. |
+| One folder per branch review: which files changed, the branch each repository was on, the Viewed ticks | `compares/` in the data folder | Until the review ends. |
+| With `--worktree`: copies of your repositories (git worktrees) | `compares/` in the data folder | Until the review ends. |
 
 The data folder is `%LOCALAPPDATA%\agent-diff` on Windows,
 `~/Library/Application Support/agent-diff` on macOS, and `~/.local/state/agent-diff` on Linux.
@@ -254,16 +280,18 @@ What it does not do:
 - It opens no network port and sends nothing over the network.
 - It writes nothing into your project's files, apart from the agent settings above when you
   choose a one-project setup. Review copies live in the data folder.
-- It does not change your branches or your checkout. `compare` only reads them, and makes its
-  copy with `git worktree add`, which ending the review removes again.
+- It does not change your branches, except for `compare` without `--worktree`: that switches
+  your checkout to the reviewed branch (never with uncommitted changes), may make a local branch
+  for a remote one, and switches back when the review ends. With `--worktree` it makes its copies
+  with `git worktree add`, which ending the review removes again.
 
 Clean-up:
 
 - A snapshot is deleted when its file has no hunks left, after `clear`, or after 30 days (7 days
   if it was never shown).
 - Request and answer files are deleted once answered.
-- A review copy is deleted when you end the review, or on the next `compare` if you closed its
-  window yourself.
+- A review's folder is deleted when you end the review. A `--worktree` copy whose window you
+  closed yourself is deleted on the next `compare`.
 
 ### How the pieces talk to each other
 
@@ -326,7 +354,9 @@ agent-diff uninstall
 ```
 
 It removes the patch, the extension, and the agents' hooks (for all projects and for the current
-folder). It also deletes review copies whose window is closed, unless you changed files in them.
+folder). It also deletes `--worktree` review copies whose window is closed, unless you changed
+files in them. A review that switched your checkout stays: end it first with
+`agent-diff compare --end`.
 Then remove the command:
 
 ```powershell
@@ -341,8 +371,9 @@ The data folder (snapshots and backups) stays. Delete it by hand if you don't ne
   internal names and stops with a clear message if a Cursor version changed them. The diff code
   checks the rest when a window starts.
 - Patching Cursor's files is not supported by Cursor.
-- A branch review shows the merge result only. You can't comment on lines or post to GitHub or
-  Bitbucket yet.
+- A branch review shows the branch's own changes. You can't comment on lines or post to GitHub
+  or Bitbucket yet.
+- One branch review per Cursor window, and per repository unless you use `--worktree`.
 - See [TODO.md](TODO.md) for changes that don't show as diffs yet.
 
 ## Building from source

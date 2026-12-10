@@ -27,13 +27,33 @@ interface WindowState {
   /** The code all inline diff handlers share, and its processOverlapEdit before this tool wrapped it. */
   editHandlerPrototype?: any;
   originalProcessOverlapEdit?: (...args: any[]) => any;
-  /** Set in a branch review window: Keep / Undo are off in every editor, also new ones. Lives as long as the window. */
-  isReviewWindow?: boolean;
+  /** The inline diff service's Keep / Undo methods before this tool wrapped them: from its class, and bound to it. */
+  diffActionOriginals?: Record<string, { unbound: (...args: any[]) => any; bound: (...args: any[]) => any }>;
+  /** Left by version 0.4.0, which turned Keep / Undo off per editor. Removed on load. */
   reviewEditorListener?: Disposable;
 }
 
-/** The style element that hides the Keep / Undo buttons in a branch review window. */
+/** The style element that hides the Keep / Undo buttons while a branch review file is active. */
 const REVIEW_STYLE_ID = "agent-diff-review-style";
+/** Set on <body> while the active editor shows a branch review file. */
+const REVIEW_ACTIVE_CLASS = "agent-diff-review-active";
+/**
+ * Every Keep and Undo (buttons, shortcuts, Keep File, Keep All) ends in one of these methods of
+ * Cursor's inline diff service, with the diff's ID first. (Cursor 3.32.)
+ */
+const DIFF_ACTIONS = ["acceptDiff", "rejectDiff", "acceptPartialDiff", "rejectPartialDiff"];
+/**
+ * While a branch review file is active: hide the hunk's Keep / Undo, the top file bar's
+ * Keep File / Undo File / Keep all changes, and the bottom bar's Undo / Keep / Keep all changes.
+ * The arrows, "1 of 3", "2 / 5" and Review Next File stay. (Cursor 3.32 class names.)
+ */
+const REVIEW_STYLE = `
+body.${REVIEW_ACTIVE_CLASS} .inline-diff-hover-container .partialHoverButton,
+body.${REVIEW_ACTIVE_CLASS} .breadcrumbs-action-btn.anysphere-button,
+body.${REVIEW_ACTIVE_CLASS} .breadcrumbs-action-btn.anysphere-outline-button,
+body.${REVIEW_ACTIVE_CLASS} .pure-ai-prompt-bar .diff-review-primary-actions,
+body.${REVIEW_ACTIVE_CLASS} .pure-ai-prompt-bar .anysphere-text-button { display: none !important; }
+`;
 
 interface LoaderNames {
   createDecorator: (serviceId: string) => any;
@@ -226,8 +246,49 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   }
   if (state.editHandlerPrototype) changeEditHandling(state.editHandlerPrototype);
 
-  // options.review: a branch review diff. It gets its own source, so Cursor's file bar (Keep File /
-  // Undo File) and its "accept all" commands leave it out.
+  // A branch review shows changes that are already in the branch, so Keep and Undo do nothing
+  // on its diffs. Each load wraps Cursor's own methods, never an earlier wrapper.
+  //
+  // Cursor creates this service when first used and hands out a stand-in that keeps a bound copy
+  // of each method once read, so the methods are wrapped in two places: on the service's class
+  // (for code that holds the service itself), and over the stand-in's copies. Setting them on the
+  // stand-in would only reach the service; defineProperty reaches the copies.
+  try {
+    const inlineDiffs = getService("inlineDiffs");
+    const servicePrototype = Object.getPrototypeOf(inlineDiffs);
+    const originals = (state.diffActionOriginals ??= {});
+    for (const name of DIFF_ACTIONS) {
+      if (!originals[name]) {
+        const unbound = servicePrototype?.[name];
+        const bound = inlineDiffs[name];
+        if (typeof unbound !== "function" || typeof bound !== "function") continue;
+        originals[name] = { unbound, bound };
+      }
+      const { unbound, bound } = originals[name];
+      servicePrototype[name] = function (this: any, diffId: string, ...rest: any[]) {
+        if (reviewDiffs.has(diffId)) return undefined;
+        return unbound.call(this, diffId, ...rest);
+      };
+      Object.defineProperty(inlineDiffs, name, {
+        configurable: true,
+        writable: true,
+        value: (diffId: string, ...rest: any[]) => (reviewDiffs.has(diffId) ? undefined : bound(diffId, ...rest)),
+      });
+    }
+  } catch (error) {
+    console.error("[agent-diff] could not turn off Keep / Undo for reviews:", error);
+  }
+  // Version 0.4.0 turned Keep / Undo off per editor instead.
+  state.reviewEditorListener?.dispose();
+  delete state.reviewEditorListener;
+  if (!document.getElementById(REVIEW_STYLE_ID)) {
+    const style = document.createElement("style");
+    style.id = REVIEW_STYLE_ID;
+    document.head.appendChild(style);
+  }
+  document.getElementById(REVIEW_STYLE_ID)!.textContent = REVIEW_STYLE;
+
+  // options.review: a branch review diff. Keep and Undo do nothing on it (see above).
   disposables.push(commandsRegistry.registerCommand("_agentDiff.show", async (_accessor: any, uri: any, originalText: string | null, options?: { review?: boolean }) => {
     const isReview = Boolean(options && options.review);
     const inlineDiffs = getService("inlineDiffs");
@@ -242,7 +303,7 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
       // Only build on a diff this tool made. Cursor can leave old agent diffs behind with no
       // hunks, and their original text may be out of date. (Adding our diff still replaces any
       // other diff on the file: Cursor allows one per file.)
-      const liveDiff = inlineDiffs.diffInfos.find((diff: any) => ourDiffs.has(diff.diffId) && isSameFile(diff.uri, uri));
+      const liveDiff = inlineDiffs.diffInfos.find((diff: any) => ourDiffs.has(diff.diffId) && reviewDiffs.has(diff.diffId) === isReview && isSameFile(diff.uri, uri));
       const liveHandler = liveDiff ? inlineDiffs.getHandlerByDiffId(liveDiff.diffId) : undefined;
       // A diff already on screen keeps its original. Cursor updates that original as hunks are
       // kept, so kept hunks do not come back. Cursor's own agent does the same on a second edit.
@@ -261,8 +322,8 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
         newTextLines: currentLines,
         prompt: "<agent-diff>",
         attachedToPromptBar: false,
-        // Cursor's file bar and "next diff file" commands only list diffs with this source.
-        source: isReview ? "agent-diff-review" : "speculative-full-file",
+        // Cursor's file bar (with its file arrows and Review Next File) only lists diffs with this source.
+        source: "speculative-full-file",
         createdAt: Date.now(),
         hideDeletionViewZones: false,
         hideDecorations: false,
@@ -277,12 +338,12 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
     }
   }));
 
-  // Stop showing diffs without changing any text (like Keep, but silent).
+  // Stop showing agent diffs without changing any text (like Keep, but silent). Reviews stay.
   disposables.push(commandsRegistry.registerCommand("_agentDiff.clear", (_accessor: any, uri: any) => {
     const inlineDiffs = getService("inlineDiffs");
     let clearedCount = 0;
     for (const diff of inlineDiffs.diffInfos) {
-      if (!ourDiffs.has(diff.diffId)) continue;
+      if (!ourDiffs.has(diff.diffId) || reviewDiffs.has(diff.diffId)) continue;
       if (uri && !isSameFile(diff.uri, uri)) continue;
       inlineDiffs.remove(diff.diffId, { shouldStorePrevState: false });
       clearedCount++;
@@ -317,37 +378,22 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   // first, which the user already answered by choosing End Review.
   disposables.push(commandsRegistry.registerCommand("_agentDiff.closeWindow", () => getService("nativeHost").closeWindow()));
 
-  // For a branch review window: the changes are already in the branch, so Keep and Undo make no
-  // sense. Each hunk keeps Cursor's small bar with the arrows and "1 of 3" to go from change to
-  // change; only its Keep and Undo buttons are hidden. Keep and Undo themselves are turned off on
-  // each editor (also the ones opened later), so their shortcuts (Ctrl+Shift+Y, Ctrl+N) and the
-  // command palette do nothing either.
-  disposables.push(commandsRegistry.registerCommand("_agentDiff.reviewMode", () => {
-    const codeEditors = getService("codeEditors");
-    const partialActions = ["acceptPartialSuggestion", "rejectPartialSuggestion"];
-    const getController = (editor: any) => editor && editor.getContribution && editor.getContribution("editor.contrib.inlineDiffController");
-    const turnOffKeepAndUndo = (editor: any) => {
-      const controller = getController(editor);
-      if (!controller || controller.__agentDiffReviewOnly) return;
-      for (const name of partialActions) if (typeof controller[name] === "function") controller[name] = () => undefined;
-      controller.__agentDiffReviewOnly = true;
-    };
-    if (typeof codeEditors.listCodeEditors !== "function") throw new Error("Cursor's editor list changed; the review can't turn off Keep / Undo.");
-    const someController = getController(codeEditors.listCodeEditors()[0]);
-    if (someController && partialActions.some((name) => typeof someController[name] !== "function")) {
-      throw new Error("Cursor's inline diff code changed; the review can't turn off Keep / Undo.");
-    }
+  // The extension calls this when the active editor changes: true while it shows a review file.
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.reviewActive", (_accessor: any, isActive: boolean) => {
+    document.body.classList.toggle(REVIEW_ACTIVE_CLASS, Boolean(isActive));
+  }));
 
-    if (!document.getElementById(REVIEW_STYLE_ID)) {
-      const style = document.createElement("style");
-      style.id = REVIEW_STYLE_ID;
-      style.textContent = ".inline-diff-hover-container .partialHoverButton { display: none !important; }";
-      document.head.appendChild(style);
+  // Ending a review: remove its diffs without changing any text.
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.clearReview", () => {
+    const inlineDiffs = getService("inlineDiffs");
+    let clearedCount = 0;
+    for (const diff of inlineDiffs.diffInfos) {
+      if (!reviewDiffs.has(diff.diffId)) continue;
+      inlineDiffs.remove(diff.diffId, { shouldStorePrevState: false });
+      clearedCount++;
     }
-    for (const editor of codeEditors.listCodeEditors()) turnOffKeepAndUndo(editor);
-    state.isReviewWindow = true;
-    if (!state.reviewEditorListener) state.reviewEditorListener = codeEditors.onCodeEditorAdd(turnOffKeepAndUndo);
-    return true;
+    document.body.classList.remove(REVIEW_ACTIVE_CLASS);
+    return { cleared: clearedCount };
   }));
 
   // Checks that the Cursor services and methods used above exist, so a Cursor update that
@@ -370,7 +416,7 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
       }
     };
     const inlineDiffs = tryService("inlineDiffs");
-    needs(inlineDiffs, "the inline diff service", ["addDecorationsOnlyDiff", "getHandlerByDiffId", "remove", "onDidRejectPartialDiff", "onDidRejectDiff"]);
+    needs(inlineDiffs, "the inline diff service", ["addDecorationsOnlyDiff", "getHandlerByDiffId", "remove", "onDidRejectPartialDiff", "onDidRejectDiff", ...DIFF_ACTIONS]);
     if (inlineDiffs && !Array.isArray(inlineDiffs.diffInfos)) problems.push("the inline diff service has no diffInfos list");
     const textFiles = tryService("textFiles");
     needs(textFiles, "the text file service", ["save", "revert"]);
