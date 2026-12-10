@@ -17,14 +17,18 @@ import {
   currentHead,
   describeSides,
   getCompareFolder,
+  getComparesFolder,
   gitText,
   isInside,
+  isSwitching,
   listCompares,
   listReviewEdits,
   listUncommitted,
+  markSwitching,
   readCompare,
   removeCompare,
   runGit,
+  SWITCHING_FILE,
   saveCompare,
   switchBack,
 } from "../shared/compares";
@@ -55,14 +59,21 @@ const PREVIEW_AUTHOR = ["-c", "user.name=agent-diff", "-c", "user.email=agent-di
 /** How much of a commit's first message line its label shows. */
 const SUBJECT_LENGTH = 50;
 
-/**
+/*
  * An in-place review is saved before anything is switched, with each repository's branch to go
- * back to, so a run stopped midway (Ctrl-C, a closed terminal) can still be ended. Until every
- * switch is done it is saved as ended, so no Cursor window shows it, and this file in its folder
- * says it is not over: "--end" switches back what got switched.
+ * back to, and marked as switching (SWITCHING_FILE) until every repository is switched back.
+ * Until every switch is done it is saved as ended, so no Cursor window shows it; ending it saves
+ * it as ended before switching back. Either way the mark says it is not over: "--end" switches
+ * back what got switched.
  */
-const SWITCHING_FILE = "switching";
-const isSwitching = (compareFolder: string) => fs.existsSync(path.join(compareFolder, SWITCHING_FILE));
+/** How long a review in copies may take to make them. An older one still marked was stopped midway. */
+const MAKING_TIMEOUT_MS = 60 * 60 * 1000;
+/** A review in a copy that no window has shown yet is kept this long, so Cursor or the user can still open it. */
+const NOT_SHOWN_KEPT_MS = 24 * 60 * 60 * 1000;
+/** Only one run at a time checks that the repositories are free and saves its review. */
+const START_LOCK_FILE = "start.lock";
+const START_LOCK_WAIT_MS = 10_000;
+const START_LOCK_STALE_MS = 2 * 60 * 1000;
 /** An in-place review that is open, or was stopped while switching. Either way it still has to switch back. */
 const isOpenInPlace = (folder: string, compare: Compare | undefined): compare is Compare =>
   Boolean(compare) && compare!.mode === "in-place" && (!compare!.ended || isSwitching(folder));
@@ -420,15 +431,20 @@ function switchInPlace(planned: PlannedRepo[], options: CompareOptions, notes: s
   return done;
 }
 
-function makeWorktrees(id: string, root: string, planned: PlannedRepo[], notes: string[]): { reviewRoot: string; repos: ReviewedRepo[] } {
-  const compareFolder = getCompareFolder(id);
+function makeWorktrees(start: Omit<Compare, "root" | "repos">, root: string, planned: PlannedRepo[], notes: string[]): { reviewRoot: string; repos: ReviewedRepo[] } {
+  const compareFolder = getCompareFolder(start.id);
   makePrivateFolder(compareFolder);
   // The folder name shows in Cursor's title bar, so it is the repository's or metarepo's name.
   const reviewRoot = path.join(compareFolder, path.basename(root));
+  const folderOf = (plan: PlannedRepo) => (plan.repo === root ? reviewRoot : path.join(reviewRoot, ...plan.name.split("/")));
+  // Saved first with every copy it will make, marked and as ended so no window shows it: a run
+  // stopped midway leaves a record that lets the clean-up remove each copy with git.
+  markSwitching(compareFolder);
+  saveCompare({ ...start, root: reviewRoot, repos: planned.map((plan) => ({ ...plan, folder: folderOf(plan) })), ended: true });
   const repos: ReviewedRepo[] = [];
   try {
     for (const plan of planned) {
-      const folder = plan.repo === root ? reviewRoot : path.join(reviewRoot, ...plan.name.split("/"));
+      const folder = folderOf(plan);
       const result = runGit(plan.repo, ["worktree", "add", "--detach", "--quiet", folder, plan.checkoutCommit]);
       if (!result.ok) {
         if (gitText(folder, ["rev-parse", "HEAD"]) !== plan.checkoutCommit || !isInside(gitText(folder, ["rev-parse", "--show-toplevel"]) ?? "", folder)) {
@@ -439,7 +455,8 @@ function makeWorktrees(id: string, root: string, planned: PlannedRepo[], notes: 
       repos.push({ ...plan, folder });
     }
   } catch (error) {
-    removeCompare(compareFolder, { mode: "worktree", repos } as unknown as Compare);
+    // Every planned copy, also the one that failed halfway.
+    removeCompare(compareFolder, { mode: "worktree", repos: planned.map((plan) => ({ ...plan, folder: folderOf(plan) })) } as unknown as Compare);
     throw error;
   }
   return { reviewRoot, repos };
@@ -458,9 +475,13 @@ export function removeLeftoverReviews(): string[] {
       lines.push(`The review of ${compare.source} was stopped while it switched branches. Switch them back with: agent-diff compare --end`);
       continue;
     }
+    // Another run may be making these copies right now.
+    if (compare?.ended && compare.mode === "worktree" && isSwitching(folder) && Date.now() - compare.createdAt < MAKING_TIMEOUT_MS) continue;
     if (compare && !compare.ended) {
       if (compare.mode === "in-place") continue;
       if (openFolders.some((open) => isInside(compare.root, open))) continue;
+      // No window has shown it yet: Cursor may still be opening it, or the user was told to open it.
+      if (!compare.windowFolder && Date.now() - compare.createdAt < NOT_SHOWN_KEPT_MS) continue;
       if (listReviewEdits(compare).length > 0) {
         lines.push(`Kept the old review of ${compare.source}: it has changes of yours. To delete them, run: agent-diff compare --end --force (this ends every open review, and deletes the changes made in their copies)`);
         continue;
@@ -470,6 +491,71 @@ export function removeLeftoverReviews(): string[] {
     if (problem) lines.push(`warning: ${problem}`);
   }
   return lines;
+}
+
+const isProcessRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but belongs to someone else.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/**
+ * Take the lock that lets one run at a time check the repositories and save its review. Waits a
+ * few seconds for another run. A lock whose run is gone, or that is old, was left behind and is
+ * taken over. Returns the function that gives it back (safe to call twice).
+ */
+async function takeStartLock(): Promise<() => void> {
+  makePrivateFolder(getComparesFolder());
+  const file = path.join(getComparesFolder(), START_LOCK_FILE);
+  const mine = JSON.stringify({ pid: process.pid, at: Date.now(), id: crypto.randomBytes(4).toString("hex") });
+  const giveUpAt = Date.now() + START_LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      fs.writeFileSync(file, mine, { flag: "wx", mode: 0o600 });
+      return () => {
+        // Only our own lock: never one another run took over after ours was taken for left behind.
+        try {
+          if (fs.readFileSync(file, "utf8") === mine) fs.rmSync(file, { force: true });
+        } catch {
+          // Already gone.
+        }
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    let text = "";
+    let age = 0;
+    try {
+      text = fs.readFileSync(file, "utf8");
+      age = Date.now() - fs.statSync(file).mtimeMs;
+    } catch {
+      continue; // Given back meanwhile.
+    }
+    let owner: { pid?: number } = {};
+    try {
+      owner = JSON.parse(text);
+    } catch {
+      // Being written right now, or broken: only its age tells.
+    }
+    const isLeftBehind = age > START_LOCK_STALE_MS || (typeof owner.pid === "number" && !isProcessRunning(owner.pid));
+    if (isLeftBehind) {
+      // Remove it only if it is still the same lock, not one a third run just took.
+      try {
+        if (fs.readFileSync(file, "utf8") === text) fs.rmSync(file, { force: true });
+      } catch {
+        // Gone already.
+      }
+      continue;
+    }
+    if (Date.now() > giveUpAt) {
+      throw new CompareError("Another agent-diff compare is starting a review right now. Wait for it to finish, then run this again.");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
 
 export async function startCompare(options: CompareOptions, cursorApp: () => CursorApp): Promise<string[]> {
@@ -500,54 +586,65 @@ export async function startCompare(options: CompareOptions, cursorApp: () => Cur
     }
   }
 
-  if (!useCopy) {
-    const busy = listCompares().filter(({ folder, compare }) => isOpenInPlace(folder, compare)).map(({ compare }) => compare!)
-      .find((compare) => compare.repos.some((repo) => planned.some((plan) => toComparablePath(plan.folder) === toComparablePath(repo.folder))));
-    if (busy) {
-      throw new CompareError(`${busy.repos.map((repo) => repo.name).join(", ")} is already in the review of ${busy.source}. End it first (agent-diff compare --end), or add --worktree.`);
-    }
-    // One review per window: another review of this same folder (other repositories of a
-    // metarepo) would have nowhere to show.
-    const reviewRoot = options.worktreeName !== undefined ? planned[0]?.folder : root;
-    const sameFolder = reviewRoot && listCompares().filter(({ folder, compare }) => isOpenInPlace(folder, compare)).map(({ compare }) => compare!)
-      .find((compare) => toComparablePath(compare.root) === toComparablePath(reviewRoot));
-    if (sameFolder) {
-      throw new CompareError(`${reviewRoot} already shows the review of ${sameFolder.source}. End it first (agent-diff compare --end), or add --worktree.`);
-    }
-  }
-  for (const plan of toMake) makeWorktree(plan.repo, options.worktreeName!, plan.folder, notes);
-
+  // Held from the check that the repositories are free until this run's review is saved, so two
+  // runs started at once can't both pass it.
+  const releaseLock = useCopy ? () => {} : await takeStartLock();
   const id = crypto.randomBytes(4).toString("hex");
   let compare: Compare;
-  if (useCopy) {
-    const { reviewRoot, repos } = makeWorktrees(id, root, planned, notes);
-    compare = { id, mode: "worktree", root: reviewRoot, source: options.source, destination: options.destination, repos, viewed: [], createdAt: Date.now() };
-  } else {
-    // In a named worktree, the review's folder is that worktree (one repository only).
-    const reviewRoot = options.worktreeName !== undefined ? planned[0].folder : root;
-    const start = { id, mode: "in-place" as const, root: reviewRoot, source: options.source, destination: options.destination, viewed: [], createdAt: Date.now() };
-    // Saved before switching, so "--end" can switch back whatever got done (see SWITCHING_FILE).
-    const compareFolder = getCompareFolder(id);
-    makePrivateFolder(compareFolder);
-    fs.writeFileSync(path.join(compareFolder, SWITCHING_FILE), "");
-    const pending: Compare = {
-      ...start,
-      repos: planned.map((plan) => ({ ...plan, previousHead: gitText(plan.folder, ["rev-parse", "HEAD"]) !== plan.checkoutCommit ? currentHead(plan.folder) : undefined })),
-      ended: true,
-    };
-    saveCompare(pending);
-    let repos: ReviewedRepo[];
-    try {
-      repos = switchInPlace(planned, options, notes);
-    } catch (error) {
-      // switchInPlace switched back what it did. If anything is still off, keep the review for "--end".
-      if (switchBack(pending).length === 0) removeCompare(compareFolder, pending);
-      throw error;
+  try {
+    if (!useCopy) {
+      const busy = listCompares().filter(({ folder, compare }) => isOpenInPlace(folder, compare)).map(({ compare }) => compare!)
+        .find((compare) => compare.repos.some((repo) => planned.some((plan) => toComparablePath(plan.folder) === toComparablePath(repo.folder))));
+      if (busy) {
+        throw new CompareError(`${busy.repos.map((repo) => repo.name).join(", ")} is already in the review of ${busy.source}. End it first (agent-diff compare --end), or add --worktree.`);
+      }
+      // One review per window: another review of this same folder (other repositories of a
+      // metarepo) would have nowhere to show.
+      const reviewRoot = options.worktreeName !== undefined ? planned[0]?.folder : root;
+      const sameFolder = reviewRoot && listCompares().filter(({ folder, compare }) => isOpenInPlace(folder, compare)).map(({ compare }) => compare!)
+        .find((compare) => toComparablePath(compare.root) === toComparablePath(reviewRoot));
+      if (sameFolder) {
+        throw new CompareError(`${reviewRoot} already shows the review of ${sameFolder.source}. End it first (agent-diff compare --end), or add --worktree.`);
+      }
     }
-    compare = { ...start, repos };
+    for (const plan of toMake) makeWorktree(plan.repo, options.worktreeName!, plan.folder, notes);
+
+    if (useCopy) {
+      const start = { id, mode: "worktree" as const, source: options.source, destination: options.destination, viewed: [], createdAt: Date.now() };
+      const { reviewRoot, repos } = makeWorktrees(start, root, planned, notes);
+      compare = { ...start, root: reviewRoot, repos };
+      saveCompare(compare);
+      fs.rmSync(path.join(getCompareFolder(id), SWITCHING_FILE), { force: true });
+    } else {
+      // In a named worktree, the review's folder is that worktree (one repository only).
+      const reviewRoot = options.worktreeName !== undefined ? planned[0].folder : root;
+      const start = { id, mode: "in-place" as const, root: reviewRoot, source: options.source, destination: options.destination, viewed: [], createdAt: Date.now() };
+      // Saved before switching, so "--end" can switch back whatever got done (see SWITCHING_FILE).
+      const compareFolder = getCompareFolder(id);
+      makePrivateFolder(compareFolder);
+      markSwitching(compareFolder);
+      const pending: Compare = {
+        ...start,
+        repos: planned.map((plan) => ({ ...plan, previousHead: gitText(plan.folder, ["rev-parse", "HEAD"]) !== plan.checkoutCommit ? currentHead(plan.folder) : undefined })),
+        ended: true,
+      };
+      saveCompare(pending);
+      releaseLock();
+      let repos: ReviewedRepo[];
+      try {
+        repos = switchInPlace(planned, options, notes);
+      } catch (error) {
+        // switchInPlace switched back what it did. If anything is still off, keep the review for "--end".
+        if (switchBack(pending).length === 0) removeCompare(compareFolder, pending);
+        throw error;
+      }
+      compare = { ...start, repos };
+      // The mark stays until the repositories are switched back.
+      saveCompare(compare);
+    }
+  } finally {
+    releaseLock();
   }
-  saveCompare(compare);
-  fs.rmSync(path.join(getCompareFolder(id), SWITCHING_FILE), { force: true });
 
   const total = compare.repos.reduce((sum, repo) => sum + repo.files.length, 0);
   const where = compare.mode === "worktree" ? " in a separate copy" : options.worktreeName !== undefined ? ` in the worktree ${compare.root}` : "";
@@ -627,6 +724,9 @@ async function showReview(compare: Compare, root: string, cursorApp: () => Curso
  * in open, else the one whose open folder holds the review's folder most closely.
  */
 function findReviewWindow(compare: Compare, windows: WindowInfo[]): WindowInfo | undefined {
+  // A workspace window can list the same folder: the window key tells them apart.
+  const byKey = compare.windowKey ? windows.find((window) => window.windowKey === compare.windowKey) : undefined;
+  if (byKey) return byKey;
   const windowFolder = compare.windowFolder;
   const exact = windowFolder
     ? windows.find((window) => window.folders.some((folder) => toComparablePath(folder) === toComparablePath(windowFolder)))
@@ -663,6 +763,8 @@ export async function endCompares(force: boolean): Promise<string[]> {
         lines.push(keptUnsaved(answer.unsaved ?? []));
         continue;
       }
+      // Marked first: a run stopped before every repository is back leaves a review "--end" can still finish.
+      markSwitching(folder);
       saveCompare({ ...(readCompare(folder) ?? compare), ended: true });
       const problems = switchBack(compare);
       const isBack = (repo: ReviewedRepo) => {
@@ -685,9 +787,14 @@ export async function endCompares(force: boolean): Promise<string[]> {
         // Keep the review, so "--end" can switch back once the user has cleared the way. The
         // repositories that did switch back have nothing left to do.
         const repos = compare.repos.map((repo) => (isBack(repo) ? { ...repo, previousHead: undefined } : repo));
-        saveCompare({ ...(readCompare(folder) ?? compare), repos, ended: false });
-        fs.rmSync(path.join(folder, SWITCHING_FILE), { force: true });
+        const kept: Compare = { ...(readCompare(folder) ?? compare), repos, ended: false };
+        saveCompare(kept);
         lines.push(`Kept ${name}: some repositories could not switch back.`);
+        // The window stopped showing it above: show it there again, so End Review is back.
+        if (window) {
+          const shown = await callWindow(window, "startReview", { path: folder }).then(() => undefined, (error) => error instanceof Error ? error.message : String(error));
+          if (shown !== undefined) lines.push(`  The Cursor window could not show it again (${shown}). Reload that window to see it.`);
+        }
         for (const problem of problems) lines.push(`  ${problem}`);
         lines.push("Commit or stash what is in the way (git stash push --include-untracked), then run again: agent-diff compare --end");
         lines.push("Or end it and leave them where they are: agent-diff compare --end --force (this ends every open review, without asking)");
@@ -756,7 +863,7 @@ export function describeReviews(): string[] {
   return listCompares().map(({ folder, compare }) => {
     if (!compare) return `  (from an older version, delete with agent-diff compare --end) ${folder}`;
     const how = compare.mode === "in-place" ? "in place" : "separate copy";
-    const state = compare.ended ? (isOpenInPlace(folder, compare) ? ", stopped while switching branches" : ", ended") : "";
+    const state = compare.ended ? (isOpenInPlace(folder, compare) ? ", stopped while switching branches" : isSwitching(folder) ? ", making its copies" : ", ended") : "";
     return `  ${compare.source} (${how}${state}): ${compare.repos.map((repo) => repo.name).join(", ")} in ${compare.root}`;
   });
 }

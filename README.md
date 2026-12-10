@@ -128,7 +128,9 @@ Several edits in a row are fine. If a file still has a diff on screen, a new `sn
 first one, so the hunks cover all the edits. Hunks you already kept stay kept.
 
 Diffs still waiting for review come back after a window reload or after you close and start
-Cursor again.
+Cursor again, in the window that showed them. A file that changed meanwhile (another branch, a
+stash) gets its diff back at a later start, once it holds the agent's text again; diffs not
+shown for 30 days are forgotten.
 
 ### Changes made by shell commands
 

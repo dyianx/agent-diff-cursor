@@ -110,9 +110,24 @@ export interface Compare {
    * only in a window with exactly this folder open, not also in one with a parent folder open.
    */
   windowFolder?: string;
+  /**
+   * The key of that window (see makeWindowKey): only it shows the review, not also a workspace
+   * window that lists the same folder. Older reviews have only windowFolder.
+   */
+  windowKey?: string;
 }
 
 export const getCompareFile = (compareFolder: string) => path.join(compareFolder, COMPARE_FILE_NAME);
+
+/**
+ * A file in a review's folder that says it is not over even when it is saved as ended. In place
+ * it is there from before the first switch until every repository is switched back, so a run
+ * stopped midway (Ctrl-C, a closed terminal or window) can still be ended with "--end". In a
+ * copy it is there while the copies are being made.
+ */
+export const SWITCHING_FILE = "switching";
+export const isSwitching = (compareFolder: string) => fs.existsSync(path.join(compareFolder, SWITCHING_FILE));
+export const markSwitching = (compareFolder: string) => fs.writeFileSync(path.join(compareFolder, SWITCHING_FILE), "");
 
 /** A full commit ID (SHA-1 or SHA-256), never a name or anything git could read as an option. */
 const isCommitId = (value: unknown) => typeof value === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/i.test(value);
@@ -161,15 +176,18 @@ export function isInside(filePath: string, folder: string): boolean {
 }
 
 /**
- * The review a window with these folders shows: the one it showed before (its window folder is
- * one of them), or one not shown anywhere yet whose folder is one of them, or inside one.
+ * The review a window with these folders shows: the one it showed before (the same window key,
+ * or for an older review its window folder is one of them), or one not shown anywhere yet whose
+ * folder is one of them, or inside one.
  */
-export function findCompareForFolders(folders: string[]): Compare | undefined {
+export function findCompareForFolders(folders: string[], windowKey: string | undefined): Compare | undefined {
   const isOpen = (folder: string) => folders.some((open) => toComparablePath(open) === toComparablePath(folder));
   return listCompares()
     .map(({ compare }) => compare)
     .filter((compare): compare is Compare => Boolean(compare) && !compare!.ended)
-    .filter((compare) => compare.windowFolder ? isOpen(compare.windowFolder) : folders.some((folder) => isInside(compare.root, folder)))
+    .filter((compare) => compare.windowKey ? compare.windowKey === windowKey
+      : compare.windowFolder ? isOpen(compare.windowFolder)
+      : folders.some((folder) => isInside(compare.root, folder)))
     .sort((a, b) => b.createdAt - a.createdAt)[0];
 }
 
@@ -273,6 +291,39 @@ export function switchBack(compare: Compare): string[] {
   return problems;
 }
 
+/** How deep in a review's folder copies are looked for, and how many folders at most. */
+const COPY_SEARCH_DEPTH = 4;
+const COPY_SEARCH_LIMIT = 500;
+
+/** The copies (git worktrees) in a review's folder, each with the repository it belongs to. */
+function findCopies(compareFolder: string): { repo: string; folder: string }[] {
+  const copies: { repo: string; folder: string }[] = [];
+  let level = [compareFolder];
+  let seen = 0;
+  for (let depth = 0; depth <= COPY_SEARCH_DEPTH && level.length > 0 && seen < COPY_SEARCH_LIMIT; depth++) {
+    const next: string[] = [];
+    for (const folder of level) {
+      if (++seen > COPY_SEARCH_LIMIT) break;
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(folder, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      // A copy has a .git file (a repository of the user's has a .git folder).
+      if (entries.some((entry) => entry.name === ".git" && entry.isFile())) {
+        const commonFolder = gitText(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        if (commonFolder) copies.push({ repo: path.basename(commonFolder) === ".git" ? path.dirname(commonFolder) : commonFolder, folder });
+      }
+      for (const entry of entries) {
+        if (entry.isDirectory() && entry.name !== ".git" && entry.name !== "node_modules") next.push(path.join(folder, entry.name));
+      }
+    }
+    level = next;
+  }
+  return copies;
+}
+
 /** Reviews made by version 0.4.0 had one worktree, named in "repo" and "worktree". */
 function readOldWorktree(compareFolder: string): { repo: string; folder: string }[] {
   try {
@@ -289,7 +340,8 @@ function readOldWorktree(compareFolder: string): { repo: string; folder: string 
  */
 export function removeCompare(compareFolder: string, compare: Compare | undefined): string | undefined {
   // Only copies inside the review's own folder: never a worktree of the user's.
-  const repos = (compare?.mode === "worktree" ? compare.repos : compare ? [] : readOldWorktree(compareFolder))
+  // With no record (stopped before it was saved, or unreadable), each copy's .git file names its repository.
+  const repos = (compare?.mode === "worktree" ? compare.repos : compare ? [] : [...readOldWorktree(compareFolder), ...findCopies(compareFolder)])
     .filter((repo) => typeof repo.folder === "string" && typeof repo.repo === "string" && isInside(repo.folder, compareFolder) && !isInside(compareFolder, repo.folder));
   for (const repo of repos) {
     // Git also forgets the worktree this way. When it fails (files in use), the folder is removed below.

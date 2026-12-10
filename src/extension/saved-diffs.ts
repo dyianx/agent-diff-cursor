@@ -3,21 +3,25 @@
 // Cursor keeps inline diffs only in the open window. So the snapshot of each shown diff stays on
 // disk while the diff waits for Keep or Undo, and this window keeps it up to date: when hunks are
 // kept, or typing outside the hunks counts as kept, the snapshot takes the diff's new text from
-// before; when the diff is done, the snapshot is deleted. When the window starts, each snapshot
-// it showed is shown again.
+// before; when the diff is done, the snapshot is deleted (and saved again if Ctrl+Z brings the
+// diff back). When the window starts, each snapshot it showed is shown again.
 //
-// The snapshot keeps the open folder of the window that shows it. Only a window with that folder
-// open keeps it up to date or shows it again: a window with a parent folder open must not take it
-// while the window that showed it reloads, or is closed and opened again later.
+// The snapshot keeps the key of the window that shows it (its workspace file, else its open
+// folder, see makeWindowKey). Only that window keeps it up to date or shows it again: not a
+// window with a parent folder open, nor a workspace window that lists the same folder, while the
+// window that showed it reloads, or is closed and opened again later.
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { DiffOriginal, PATCH_COMMANDS, ShowResult, toComparablePath } from "../shared/common";
-import { getComparesFolder, isInside } from "../shared/compares";
+import { DiffOriginal, PATCH_COMMANDS, ShowResult, makeWindowKey, toComparablePath } from "../shared/common";
+import { getComparesFolder, isInside, runGit } from "../shared/compares";
 import { Snapshot, deleteSnapshot, listSnapshots, readFileForSnapshot, readSnapshot, saveSnapshot } from "../shared/snapshots";
 import { findWindowForFile, listWindows } from "../cli/windows";
 
 /** Safety net besides Cursor's change events: typing outside hunks changes no diff info. */
 const CHECK_EVERY_MS = 5_000;
+/** How often a diff that still waits marks its snapshot as not old (see deleteOldSnapshots). */
+const STILL_OPEN_EVERY_MS = 24 * 60 * 60 * 1000;
 
 export type CallDiffCode = <T>(command: string, ...args: unknown[]) => Promise<T>;
 /** Runs one task at a time, shared with the CLI's requests, so a check never runs halfway through a "show". */
@@ -25,13 +29,45 @@ export type RunInTurn = <T>(task: () => Promise<T>) => Promise<T>;
 
 const toLines = (text: string) => text.split(/\r\n|\r|\n/).join("\n");
 
-/** A snapshot with the open folder of the window that shows its diff. Older snapshots have none. */
-type WindowSnapshot = Snapshot & { windowFolder?: string };
+/** The file as the agent's diff showed it: its text "after". */
+type AfterText = { existed: boolean; content: string };
 
-const isSameFolder = (a: string, b: string) => toComparablePath(a) === toComparablePath(b);
+/**
+ * A snapshot with the key of the window that shows its diff, and the file's text after the
+ * agent's edit as last seen. Older snapshots have only that window's open folder, or neither.
+ */
+type WindowSnapshot = Snapshot & { windowFolder?: string; windowKey?: string; after?: AfterText };
+
+/** The file on disk now, or undefined when it can't be read as text. */
+function readAfterText(filePath: string): AfterText | undefined {
+  const current = readFileForSnapshot(filePath);
+  return "skipReason" in current ? undefined : { existed: current.existed, content: toLines(current.content) };
+}
+
+const isSameAfterText = (a: AfterText | undefined, b: AfterText | undefined) =>
+  a !== undefined && b !== undefined && a.existed === b.existed && a.content === b.content;
+
+/**
+ * For older snapshots, which don't keep the text after: true when git has the file just as it is
+ * on disk (tracked, not changed, not ignored), as after a branch switch or a stash. An agent's
+ * edit that waits for review is most often not committed. Outside git: false.
+ */
+function isCommittedAsIs(filePath: string): boolean {
+  if (!fs.existsSync(filePath)) return false;
+  const result = runGit(path.dirname(filePath), ["status", "--porcelain", "--ignored", "--", path.basename(filePath)]);
+  return result.ok && result.output.length === 0;
+}
 
 function getOpenFolders(): string[] {
   return (vscode.workspace.workspaceFolders ?? []).filter((folder) => folder.uri.scheme === "file").map((folder) => folder.uri.fsPath);
+}
+
+/** This window's key: the same over a reload, and different for each open window. */
+export function getWindowKey(): string {
+  const workspaceFile = vscode.workspace.workspaceFile;
+  // A workspace that was never saved has an "untitled:" address instead of a file.
+  const file = workspaceFile && (workspaceFile.scheme === "file" ? toComparablePath(workspaceFile.fsPath) : workspaceFile.toString());
+  return makeWindowKey(file, getOpenFolders());
 }
 
 /** This window's open folder that holds the file. The deepest one wins, as in findWindowForFile. */
@@ -43,6 +79,10 @@ export class SavedDiffs implements vscode.Disposable {
   private isStarted = false;
   private checkTimer: NodeJS.Timeout | undefined;
   private soonTimer: NodeJS.Timeout | undefined;
+  /** Snapshots deleted because their diff was done, by file. Ctrl+Z can bring the diff back. */
+  private readonly doneSnapshots = new Map<string, WindowSnapshot>();
+  /** Snapshots not shown again at start, as the file changed since (see showAgain): left alone. */
+  private readonly notShownAgain = new Set<string>();
 
   constructor(
     private readonly windowId: string,
@@ -68,9 +108,11 @@ export class SavedDiffs implements vscode.Disposable {
   /** After the CLI's "show": from now on this window keeps the snapshot. */
   markShown(filePath: string): void {
     const snapshot: WindowSnapshot | undefined = readSnapshot(filePath);
-    const windowFolder = findMyFolderFor(filePath);
-    const isMine = snapshot?.windowFolder !== undefined && windowFolder !== undefined && isSameFolder(snapshot.windowFolder, windowFolder);
-    if (snapshot && (!snapshot.shown || !isMine)) saveSnapshot({ ...snapshot, shown: true, windowFolder, updatedAt: Date.now() } as WindowSnapshot);
+    this.notShownAgain.delete(toComparablePath(filePath));
+    if (snapshot) {
+      const windowKey = getWindowKey();
+      saveSnapshot({ ...snapshot, shown: true, windowFolder: findMyFolderFor(filePath), windowKey, after: readAfterText(filePath), updatedAt: Date.now() } as WindowSnapshot);
+    }
     this.checkSoon(300);
   }
 
@@ -83,19 +125,21 @@ export class SavedDiffs implements vscode.Disposable {
   }
 
   /**
-   * Shown snapshots this window keeps: not of a review copy, and shown by a window with this
-   * window's folder open. An older snapshot with no window folder: when no other window with a
-   * deeper folder has the file (the CLI sends files there).
+   * Shown snapshots this window keeps: not of a review copy, and shown by this window (the same
+   * window key). An older snapshot with only a window folder: when this window has just that
+   * folder open. One with neither: when no other window with a deeper folder has the file (the
+   * CLI sends files there).
    */
   private findMySnapshots(): WindowSnapshot[] {
     const snapshots: WindowSnapshot[] = listSnapshots().filter((snapshot) => snapshot.shown);
     if (snapshots.length === 0) return [];
     const comparesFolder = toComparablePath(getComparesFolder()) + path.sep;
-    const openFolders = getOpenFolders();
+    const windowKey = getWindowKey();
     let windows: ReturnType<typeof listWindows> | undefined;
     return snapshots.filter((snapshot) => {
       if (toComparablePath(snapshot.path).startsWith(comparesFolder)) return false;
-      if (snapshot.windowFolder) return openFolders.some((folder) => isSameFolder(folder, snapshot.windowFolder!));
+      if (snapshot.windowKey) return snapshot.windowKey === windowKey;
+      if (snapshot.windowFolder) return makeWindowKey(undefined, [snapshot.windowFolder]) === windowKey;
       windows ??= listWindows();
       return findWindowForFile(snapshot.path, windows)?.windowId === this.windowId;
     });
@@ -108,6 +152,17 @@ export class SavedDiffs implements vscode.Disposable {
       deleteSnapshot(snapshot.path);
       return;
     }
+    // Only over the text the agent's diff showed. After a branch switch or a stash the file holds
+    // text the agent never wrote, and Undo would write the old text over it. The snapshot is left
+    // as it is: switching back shows it again at the next start, else it is forgotten after 30
+    // days. Older snapshots don't know that text: they are not shown over a file git has as is.
+    const after = { existed: current.existed, content: toLines(current.content) };
+    const isAgentText = snapshot.after ? isSameAfterText(snapshot.after, after) : !isCommittedAsIs(snapshot.path);
+    if (!isAgentText) {
+      this.notShownAgain.add(toComparablePath(snapshot.path));
+      this.log.appendLine(`Not shown again, the file changed since: ${snapshot.path}`);
+      return;
+    }
     try {
       const result = await this.callDiffCode<ShowResult>(PATCH_COMMANDS.show, vscode.Uri.file(snapshot.path), snapshot.existed ? snapshot.content : null);
       if (!result.changed) {
@@ -115,8 +170,15 @@ export class SavedDiffs implements vscode.Disposable {
         return;
       }
       this.log.appendLine(`Showed the saved diff again: ${snapshot.path}`);
-      // An older snapshot: this window keeps it from now on.
-      if (!snapshot.windowFolder) saveSnapshot({ ...snapshot, windowFolder: findMyFolderFor(snapshot.path) } as WindowSnapshot);
+      // Its folder is open again, so it isn't old (see deleteOldSnapshots). Once per start: an
+      // older snapshot also gets this window's key, as this window keeps it from now on.
+      saveSnapshot({
+        ...snapshot,
+        windowFolder: snapshot.windowFolder ?? findMyFolderFor(snapshot.path),
+        windowKey: snapshot.windowKey ?? getWindowKey(),
+        after,
+        updatedAt: Date.now(),
+      } as WindowSnapshot);
     } catch (error) {
       this.log.appendLine(`Could not show the saved diff of ${snapshot.path}: ${error instanceof Error ? error.message : error}`);
     }
@@ -124,23 +186,43 @@ export class SavedDiffs implements vscode.Disposable {
 
   private async updateSnapshots(): Promise<void> {
     const snapshots = this.findMySnapshots();
-    if (snapshots.length === 0) return;
+    if (snapshots.length === 0 && this.doneSnapshots.size === 0) return;
     const originals = await this.callDiffCode<DiffOriginal[]>(PATCH_COMMANDS.originals);
     if (!Array.isArray(originals)) return;
     for (const snapshot of snapshots) {
+      if (this.notShownAgain.has(toComparablePath(snapshot.path))) continue;
       const isSnapshotFile = (diff: DiffOriginal) => toComparablePath(diff.path) === toComparablePath(snapshot.path);
+      // A branch review diff on the file doesn't count: it never replaces an agent diff (the
+      // diff code refuses), so with no agent diff left the agent's edit was kept or undone, and
+      // the review shows its own diff again.
       const live = originals.find((diff) => !diff.isReview && isSnapshotFile(diff));
-      // A branch review diff shows on the file instead. It never replaces an agent diff, but if
-      // it did, the agent's edit still waits for Keep or Undo: keep its snapshot for the next start.
-      if (!live && originals.some((diff) => diff.isReview && isSnapshotFile(diff))) continue;
       if (!live) {
         // Kept or undone, or cleared: nothing waits for review any more.
         deleteSnapshot(snapshot.path);
+        this.doneSnapshots.set(toComparablePath(snapshot.path), snapshot);
         continue;
       }
-      if (live.original === toLines(snapshot.content)) continue;
+      // The text after changes too: the user types and saves, or the agent edits again.
+      const after = readAfterText(snapshot.path) ?? snapshot.after;
+      const isChanged = live.original !== toLines(snapshot.content) || !isSameAfterText(after, snapshot.after);
+      // A window open for weeks: the diff still waits, so it isn't old. Once a day at most.
+      const isOld = Date.now() - (snapshot.updatedAt ?? snapshot.takenAt) > STILL_OPEN_EVERY_MS;
+      if (!isChanged && !isOld) continue;
       // A file the agent created has no text from before, until some of it is kept.
-      saveSnapshot({ ...snapshot, content: live.original, existed: snapshot.existed || live.original !== "", updatedAt: Date.now() });
+      saveSnapshot({ ...snapshot, content: live.original, existed: snapshot.existed || live.original !== "", after, updatedAt: Date.now() } as WindowSnapshot);
+    }
+    // Ctrl+Z after Keep or Undo brings the diff back (the diff code lists only diffs this tool
+    // made): save its snapshot again, so a reload shows it too.
+    for (const diff of originals) {
+      if (diff.isReview) continue;
+      const file = toComparablePath(diff.path);
+      const done = this.doneSnapshots.get(file);
+      if (!done) continue;
+      this.doneSnapshots.delete(file);
+      // The agent took a new snapshot meanwhile: that one counts.
+      if (readSnapshot(diff.path)) continue;
+      saveSnapshot({ ...done, content: diff.original, existed: done.existed || diff.original !== "", windowKey: getWindowKey(), after: readAfterText(diff.path), updatedAt: Date.now() } as WindowSnapshot);
+      this.log.appendLine(`Saved the diff again after it came back: ${diff.path}`);
     }
   }
 }

@@ -101,14 +101,38 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
     : String(Date.now()) + Math.random().toString(16).slice(2);
 
   // Remember finished diffs too: Ctrl+Z can bring a diff back under the same ID.
-  // Only the oldest are dropped, so the list can't grow forever.
+  // Only the oldest finished ones are dropped, so the list can't grow forever. A diff still on
+  // screen keeps its ID: a review diff that lost it would get Keep / Undo back, and its Undo
+  // would write the branch's old text to disk.
   const rememberOurDiff = (diffId: string) => {
     ourDiffs.add(diffId);
-    while (ourDiffs.size > 1000) {
-      const oldest = ourDiffs.values().next().value!;
+    if (ourDiffs.size <= 1000) return;
+    let liveIds: Set<string>;
+    try {
+      liveIds = new Set(getService("inlineDiffs").diffInfos.map((diff: any) => diff.diffId));
+    } catch {
+      return;
+    }
+    for (const oldest of [...ourDiffs]) {
+      if (ourDiffs.size <= 1000) break;
+      if (oldest === diffId || liveIds.has(oldest)) continue;
       ourDiffs.delete(oldest);
       reviewDiffs.delete(oldest);
     }
+  };
+
+  // One show per file at a time: a review show must not pass its check while an agent show for
+  // the same file is still adding its diff, and then replace that diff.
+  const showsInProgress = new Map<string, Promise<unknown>>();
+  const oneShowPerFile = <T>(uri: any, task: () => Promise<T>): Promise<T> => {
+    const key = uri.toString();
+    const result = (showsInProgress.get(key) ?? Promise.resolve()).then(task);
+    const done = result.catch(() => {});
+    showsInProgress.set(key, done);
+    void done.then(() => {
+      if (showsInProgress.get(key) === done) showsInProgress.delete(key);
+    });
+    return result;
   };
 
   // Keep / Undo are hidden while the active editor shows a branch review diff. This follows the
@@ -314,7 +338,7 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   // options.review: a branch review diff. Keep and Undo do nothing on it (see above). It never
   // replaces an agent diff that waits for Keep or Undo: the agent's edit is newer, and only that
   // diff can be kept or undone. The answer says so, and the review shows its diff later.
-  disposables.push(commandsRegistry.registerCommand("_agentDiff.show", async (_accessor: any, uri: any, originalText: string | null, options?: { review?: boolean }) => {
+  const showDiff = async (uri: any, originalText: string | null, options?: { review?: boolean }) => {
     const isReview = Boolean(options && options.review);
     const waitsForAgentDiff = { diffId: null, changed: false, waitsForAgentDiff: true };
     if (isReview && hasAgentDiff(uri)) return waitsForAgentDiff;
@@ -367,7 +391,9 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
     } finally {
       reference.dispose();
     }
-  }));
+  };
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.show", (_accessor: any, uri: any, originalText: string | null, options?: { review?: boolean }) =>
+    oneShowPerFile(uri, () => showDiff(uri, originalText, options))));
 
   // Stop showing agent diffs without changing any text (like Keep, but silent). Reviews stay.
   disposables.push(commandsRegistry.registerCommand("_agentDiff.clear", (_accessor: any, uri: any) => {

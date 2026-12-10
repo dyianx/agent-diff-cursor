@@ -102,6 +102,16 @@ export function writeJsonFile(file: string, value: unknown): void {
   fs.renameSync(tempFile, file);
 }
 
+/**
+ * Tells Cursor windows apart, and stays the same over a reload: the window's workspace file when
+ * it has one, else its open folders. Two windows can share a folder (a folder window, and a
+ * workspace window that lists it), but Cursor opens one window per folder or workspace file.
+ * `workspaceFile` is already comparable (see getWindowKey in saved-diffs.ts).
+ */
+export function makeWindowKey(workspaceFile: string | undefined, folders: string[]): string {
+  return workspaceFile ? `workspace:${workspaceFile}` : `folders:${folders.map(toComparablePath).join("|")}`;
+}
+
 /** What each Cursor window writes to its window.json, so the CLI can reach it. */
 export interface WindowInfo {
   protocol: typeof WINDOW_PROTOCOL;
@@ -110,6 +120,8 @@ export interface WindowInfo {
   /** The extension host's process. */
   pid: number;
   folders: string[];
+  /** See makeWindowKey. Missing from older versions. */
+  windowKey?: string;
   startedAt: number;
   /** Rewritten every few seconds, so the CLI can tell a stuck or closed window. */
   heartbeatAt: number;

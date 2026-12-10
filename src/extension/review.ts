@@ -21,6 +21,7 @@ import {
   getCompareFolder,
   isInside,
   listReviewEdits,
+  markSwitching,
   readCompare,
   removeCompare,
   runGit,
@@ -55,6 +56,8 @@ export class Review {
   /** Files whose diff waits until the agent diff on them is kept or undone. */
   private readonly filesWaitingForAgent = new Map<string, ReviewNode>();
   private readonly viewed: Set<string>;
+  /** The ticks as last read or saved, so a save writes only what changed here. */
+  private savedViewed: Set<string>;
   private readonly treeChanged = new vscode.EventEmitter<ReviewNode | undefined>();
   private tree?: vscode.TreeView<ReviewNode>;
   private statusItem?: vscode.StatusBarItem;
@@ -70,6 +73,7 @@ export class Review {
     private readonly onKept: (kept: Compare) => void,
   ) {
     this.viewed = new Set(compare.viewed ?? []);
+    this.savedViewed = new Set(this.viewed);
     // The panel needs the same node objects every time it asks.
     this.repoNodes = compare.repos.map((repo) => ({ repo }));
     this.fileNodes = new Map(compare.repos.map((repo) => [repo, repo.files.map((file) => ({ repo, file }))]));
@@ -197,9 +201,16 @@ export class Review {
       void this.stopEndedElsewhere();
       return;
     }
-    this.compare.viewed = [...this.viewed];
+    // Only the ticks changed here, over the list on disk: another window may show the review and tick files too.
+    const viewed = new Set(latest.viewed ?? []);
+    for (const key of this.viewed) if (!this.savedViewed.has(key)) viewed.add(key);
+    for (const key of this.savedViewed) if (!this.viewed.has(key)) viewed.delete(key);
     try {
-      saveCompare({ ...latest, viewed: this.compare.viewed });
+      saveCompare({ ...latest, viewed: [...viewed] });
+      this.compare.viewed = [...viewed];
+      this.savedViewed = new Set(viewed);
+      this.viewed.clear();
+      for (const key of viewed) this.viewed.add(key);
     } catch (error) {
       this.log.appendLine(`Could not save the Viewed ticks: ${error instanceof Error ? error.message : error}`);
     }
@@ -361,6 +372,8 @@ export class Review {
         if (answer !== "End Review") return;
       }
       this.log.appendLine(`Ending the review of ${this.compare.source}.`);
+      // Marked first: a window closed before every repository is back leaves a review "--end" can still finish.
+      markSwitching(getCompareFolder(this.compare.id));
       saveCompare({ ...(readCompare(getCompareFolder(this.compare.id)) ?? this.compare), ended: true });
       // Remove the diffs first, so switching branches doesn't look like edits to them.
       await this.stop();

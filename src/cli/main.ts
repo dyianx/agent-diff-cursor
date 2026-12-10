@@ -180,7 +180,8 @@ async function isEarlierChangeStillPending(file: string, windows: ReturnType<typ
   if (!window) return true;
   try {
     const diffs = await callWindow<DiffInfo[]>(window, "list");
-    return diffs.some((diff) => toComparablePath(diff.path) === toComparablePath(file));
+    // A branch review diff is not an agent change: it shows again once the agent diff is done.
+    return diffs.some((diff) => !diff.isReview && toComparablePath(diff.path) === toComparablePath(file));
   } catch {
     return true;
   }

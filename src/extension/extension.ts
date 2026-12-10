@@ -36,7 +36,7 @@ import {
 import { Compare, findCompareForFolders, getCompareFolder, getComparesFolder, isInside, listCompares, readCompare, saveCompare } from "../shared/compares";
 import { findCursorApp, installPatch, readPatchState } from "../cli/patcher";
 import { Review, closeReviewWindow, findUnsavedInReview, revertDocuments } from "./review";
-import { SavedDiffs } from "./saved-diffs";
+import { SavedDiffs, getWindowKey } from "./saved-diffs";
 
 /** Safety net for missed file events: fs.watch on Windows can merge or drop them. */
 const SCAN_EVERY_MS = 1_000;
@@ -94,7 +94,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }));
   if (!isDiffCodeReady) return;
   await savedDiffs.start();
-  const compare = findCompareForFolders(getOpenFolders());
+  const compare = findCompareForFolders(getOpenFolders(), getWindowKey());
   if (compare) await showReview(compare, false);
 }
 
@@ -119,20 +119,23 @@ function showReview(compare: Compare, isNew: boolean): Promise<void> {
 }
 
 /**
- * The first window to show a review keeps it: save its folder in the review, so a window with a
- * parent folder open doesn't show the same review too after a reload.
+ * The first window to show a review keeps it: save its key (and folder) in the review, so a
+ * window with a parent folder open, or a workspace window that lists the same folder, doesn't
+ * show the same review too after a reload.
  */
 function rememberWindowFolder(compare: Compare): void {
-  if (compare.windowFolder) return;
-  const windowFolder = getOpenFolders()
+  if (compare.windowKey) return;
+  const windowFolder = compare.windowFolder ?? getOpenFolders()
     .filter((folder) => isInside(compare.root, folder))
     .sort((a, b) => b.length - a.length)[0];
   if (!windowFolder) return;
+  const windowKey = getWindowKey();
   compare.windowFolder = windowFolder;
+  compare.windowKey = windowKey;
   const latest = readCompare(getCompareFolder(compare.id));
-  if (!latest || latest.ended) return;
+  if (!latest || latest.ended || latest.windowKey) return;
   try {
-    saveCompare({ ...latest, windowFolder });
+    saveCompare({ ...latest, windowFolder, windowKey });
   } catch (error) {
     log.appendLine(`Could not save which window shows the review: ${errorMessage(error)}`);
   }
@@ -196,6 +199,7 @@ function startTakingRequests(patchVersion: number | null, log: vscode.OutputChan
       windowId,
       pid: process.pid,
       folders: getOpenFolders(),
+      windowKey: getWindowKey(),
       startedAt,
       heartbeatAt: Date.now(),
       patchVersion,

@@ -23,7 +23,7 @@ export interface Snapshot {
   takenAt: number;
   /** `true` once a window shows the diff. The window keeps the snapshot up to date from then on. */
   shown?: boolean;
-  /** When the window last updated it. */
+  /** When the window last updated it, or showed it again at its start. */
   updatedAt?: number;
 }
 
