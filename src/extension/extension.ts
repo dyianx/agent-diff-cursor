@@ -1,6 +1,8 @@
-// Runs in each Cursor window. The patched code inside Cursor cannot read files, so this
-// extension takes the CLI's requests from files in the private data folder, passes them to the
-// patched commands, and writes the answers back as files. See the folder layout in common.ts.
+// Runs in each Cursor window. At start it loads the diff code (dist/agent-diff-renderer.js)
+// into the window through the small loader the patch adds to Cursor. Code inside Cursor's window
+// cannot read files, so this extension then takes the CLI's requests from files in the private
+// data folder, passes them to the diff code's commands, and writes the answers back as files.
+// See the folder layout in common.ts.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -10,6 +12,7 @@ import {
   HEARTBEAT_EVERY_MS,
   PATCH_COMMANDS,
   PATCH_VERSION,
+  RENDERER_FILE_NAME,
   ShowResult,
   WINDOW_PROTOCOL,
   WindowInfo,
@@ -31,6 +34,8 @@ const SCAN_EVERY_MS = 1_000;
 const OLD_RESPONSE_MS = 60_000;
 
 let stopWindow: (() => void) | undefined;
+/** Why the diff code can't work in this window. Empty when all is well. */
+let problems: string[] = [];
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const log = vscode.window.createOutputChannel("Agent Diff");
@@ -44,6 +49,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       ? "Cursor is not patched. This happens after every Cursor update."
       : `Cursor has patch version ${patchVersion}, but this extension needs version ${PATCH_VERSION}.`;
     void vscode.window.showWarningMessage(`Agent Diff: ${reason} Close Cursor and run: agent-diff install`);
+  } else {
+    problems = await loadDiffCode(context);
+    for (const problem of problems) log.appendLine(`Problem: ${problem}`);
+    if (problems.length > 0) {
+      void vscode.window.showWarningMessage(`Agent Diff can't show diffs in this Cursor version: ${problems.join("; ")}.`);
+    }
   }
 
   const window = startTakingRequests(patchVersion, log);
@@ -81,6 +92,7 @@ function startTakingRequests(patchVersion: number | null, log: vscode.OutputChan
       startedAt,
       heartbeatAt: Date.now(),
       patchVersion,
+      problems,
     };
     try {
       writeJsonFile(getWindowFile(windowId), info);
@@ -207,6 +219,35 @@ function getOpenFolders(): string[] {
     .map((folder) => folder.uri.fsPath);
 }
 
+/**
+ * Load the diff code into Cursor's window, then check that the Cursor services it uses exist.
+ * Returns the problems found. Safe to run again in the same window: the diff code replaces
+ * what an earlier load added.
+ */
+async function loadDiffCode(context: vscode.ExtensionContext): Promise<string[]> {
+  const file = vscode.Uri.joinPath(context.extensionUri, "dist", RENDERER_FILE_NAME);
+  let contentHash: string;
+  try {
+    contentHash = crypto.createHash("sha256").update(fs.readFileSync(file.fsPath)).digest("hex").slice(0, 12);
+  } catch (error) {
+    return [`missing ${file.fsPath}: ${errorMessage(error)}`];
+  }
+  // The same URL form Cursor uses for its own files. The hash makes a changed file a new URL,
+  // so the window doesn't reuse the old copy it already imported.
+  const url = `${file.with({ scheme: "vscode-file", authority: "vscode-app" }).toString()}?v=${contentHash}`;
+  try {
+    await vscode.commands.executeCommand(PATCH_COMMANDS.load, url);
+  } catch (error) {
+    return [`could not load the diff code into Cursor: ${errorMessage(error)}`];
+  }
+  try {
+    const found = await vscode.commands.executeCommand<unknown>(PATCH_COMMANDS.health);
+    return Array.isArray(found) ? found.map(String) : ["the health check gave no answer"];
+  } catch (error) {
+    return [`the health check failed: ${errorMessage(error)}`];
+  }
+}
+
 async function getPatchVersion(): Promise<number | null> {
   try {
     const version = await vscode.commands.executeCommand<number>(PATCH_COMMANDS.version);
@@ -218,16 +259,21 @@ async function getPatchVersion(): Promise<number | null> {
 
 /** Call a patched command, with a clear message when the patch is missing. */
 async function runPatchCommand<T>(command: string, ...args: unknown[]): Promise<T> {
-  if ((await getPatchVersion()) === null) {
+  const patchVersion = await getPatchVersion();
+  if (patchVersion === null) {
     throw new Error("Cursor is not patched, or was updated since. Run: agent-diff install, then restart Cursor.");
   }
+  if (patchVersion !== PATCH_VERSION) {
+    throw new Error(`Cursor has patch version ${patchVersion}, but this extension needs version ${PATCH_VERSION}. Close Cursor and run: agent-diff install`);
+  }
+  if (problems.length > 0) throw new Error(`agent-diff can't show diffs in this Cursor version: ${problems.join("; ")}.`);
   return vscode.commands.executeCommand<T>(command, ...args);
 }
 
 async function handleRequest(request: WindowRequest): Promise<unknown> {
   switch (request.type) {
     case "status": {
-      const status: WindowStatus = { patchVersion: await getPatchVersion(), folders: getOpenFolders(), editorVersion: vscode.version };
+      const status: WindowStatus = { patchVersion: await getPatchVersion(), folders: getOpenFolders(), editorVersion: vscode.version, problems };
       return status;
     }
     case "list":

@@ -1,4 +1,4 @@
-// Adds the payload to Cursor's workbench file, removes it again, and keeps product.json's
+// Adds the loader to Cursor's workbench file, removes it again, and keeps product.json's
 // checksum in step so Cursor does not report a corrupt installation.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -89,7 +89,11 @@ function escapeForRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Find the minified names the payload needs. Fails with a clear message if Cursor changed. */
+/**
+ * Find the two minified names the loader needs. Fails with a clear message if Cursor changed.
+ * The services and methods the diff code uses are checked at run time instead, by
+ * "_agentDiff.health", and reported by the extension and by `status`.
+ */
 function findMinifiedNames(workbench: string): { createDecorator: string; commandsRegistry: string } {
   const decoratorMatch = /[\w$]+=([\w$]+)\("instantiationService"\)/.exec(workbench);
   const registryMatch = /([\w$]+)\.registerCommand\("_workbench\.openMultiDiffEditor"/.exec(workbench);
@@ -98,19 +102,23 @@ function findMinifiedNames(workbench: string): { createDecorator: string; comman
   const createDecorator = decoratorMatch[1];
   const commandsRegistry = registryMatch[1];
 
-  // The same function must create the inline diff service key, and must be a top-level function.
-  const checks: Array<[RegExp, string]> = [
-    [new RegExp(`=${escapeForRegex(createDecorator)}\\("inlineDiffService"\\)`), "the inline diff service"],
-    [new RegExp(`function ${escapeForRegex(createDecorator)}\\(\\w+\\)\\{if\\([\\w$]+\\.serviceIds\\.has\\(`), "the service lookup function"],
-    [/addDecorationsOnlyDiff\(/, "addDecorationsOnlyDiff"],
-    [/getHandlerByDiffId\(/, "getHandlerByDiffId"],
-    [/onDidRejectPartialDiff/, "onDidRejectPartialDiff"],
-    [/"speculative-full-file"/, "the diff source name"],
-  ];
-  for (const [pattern, description] of checks) {
-    if (!pattern.test(workbench)) throw new Error(`Could not find ${description}. This Cursor version is not supported.`);
-  }
+  // It must be the top-level function that makes service keys, not some other "(...)" call.
+  const lookupShape = new RegExp(`function ${escapeForRegex(createDecorator)}\\(\\w+\\)\\{if\\([\\w$]+\\.serviceIds\\.has\\(`);
+  if (!lookupShape.test(workbench)) throw new Error("Could not find the service lookup function. This Cursor version is not supported.");
   return { createDecorator, commandsRegistry };
+}
+
+/**
+ * Things the diff code relies on that nothing at run time can check. Printed by `install` and
+ * `status`; they don't stop the install.
+ */
+export function findCursorWarnings(app: CursorApp): string[] {
+  const workbench = fs.readFileSync(app.workbenchFile, "utf8");
+  const warnings: string[] = [];
+  if (!workbench.includes('"speculative-full-file"')) {
+    warnings.push('warning: Cursor no longer has the "speculative-full-file" diff source. Diffs may not show in the file bar or in "Review next file".');
+  }
+  return warnings;
 }
 
 function buildPatchBlock(names: { createDecorator: string; commandsRegistry: string }): string {
@@ -153,14 +161,14 @@ function backUpOriginalFiles(app: CursorApp): string {
   return backupFolder;
 }
 
-/** Add the payload, or replace an older version of it. Returns lines to print. */
+/** Add the loader, or replace an older patch. Returns lines to print. */
 export function installPatch(app: CursorApp): string[] {
   const messages: string[] = [];
   const original = fs.readFileSync(app.workbenchFile, "utf8");
   const existing = PATCH_BLOCK_PATTERN.exec(original);
   if (existing && Number(existing[1]) === PATCH_VERSION) {
     updateChecksum(app, original);
-    return [`Cursor ${app.version} is already patched (version ${PATCH_VERSION}).`];
+    return [`Cursor ${app.version} is already patched (version ${PATCH_VERSION}).`, ...findCursorWarnings(app)];
   }
   if (!existing) messages.push(`Backed up the original files to ${backUpOriginalFiles(app)}`);
 
@@ -177,7 +185,7 @@ export function installPatch(app: CursorApp): string[] {
   messages.push(existing
     ? `Updated the patch in Cursor ${app.version} from version ${existing[1]} to ${PATCH_VERSION}.`
     : `Patched Cursor ${app.version} (${app.appFolder}).`);
-  return messages;
+  return [...messages, ...findCursorWarnings(app)];
 }
 
 export function uninstallPatch(app: CursorApp): string[] {

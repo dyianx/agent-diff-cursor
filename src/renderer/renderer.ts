@@ -1,0 +1,290 @@
+// Runs inside Cursor's window and calls Cursor's own inline diff service, so the hunks, the
+// Keep / Undo buttons, the file bar and Ctrl+Z all behave exactly like Cursor's agent diffs.
+// It only uses string IDs and method names, which survive Cursor's minification.
+//
+// The patch in Cursor's workbench file is only a small loader (src/cli/payload.ts). It
+// registers "_agentDiff.load", which imports this file and calls activate() with:
+//   createDecorator       the function that turns a service ID into a lookup key
+//   commandsRegistry      the global list of commands
+//   instantiationService  Cursor's service container, to get services at any time
+//   state                 an object that lives as long as the window, shared by every load
+//
+// The extension calls "_agentDiff.load" each time it starts. A restart of the extension host,
+// or an extension update, loads this file again into the same window, so activate() must be
+// safe to run twice: it removes what the last load added, keeps what the window still needs,
+// and sets everything up again at once, so diffs shown before the reload keep working.
+
+// Cursor's internals have no types.
+type Disposable = { dispose(): void };
+
+interface WindowState {
+  /** IDs of diffs this tool made. Kept across loads, so older diffs stay "ours". */
+  ourDiffs?: Set<string>;
+  /** Commands and listeners added by the last load. */
+  disposables?: Disposable[];
+  /** The code all inline diff handlers share, and its processOverlapEdit before this tool wrapped it. */
+  editHandlerPrototype?: any;
+  originalProcessOverlapEdit?: (...args: any[]) => any;
+}
+
+interface LoaderNames {
+  createDecorator: (serviceId: string) => any;
+  commandsRegistry: { registerCommand(id: string, handler: (accessor: any, ...args: any[]) => any): Disposable };
+  instantiationService: { invokeFunction<T>(fn: (accessor: any) => T): T };
+  state: WindowState;
+}
+
+export function activate({ createDecorator, commandsRegistry, instantiationService, state }: LoaderNames): void {
+  for (const disposable of state.disposables ?? []) {
+    try {
+      disposable.dispose();
+    } catch {
+      // Already gone.
+    }
+  }
+  const disposables: Disposable[] = [];
+  state.disposables = disposables;
+  const ourDiffs = (state.ourDiffs ??= new Set());
+
+  // Asking again for the same ID returns the same key Cursor uses for that service.
+  const services = {
+    inlineDiffs: createDecorator("inlineDiffService"),
+    textFiles: createDecorator("textFileService"),
+    textModels: createDecorator("textModelService"),
+    files: createDecorator("fileService"),
+    editors: createDecorator("editorService"),
+  };
+  // The instantiation service gives a fresh accessor on each call, so services can be fetched
+  // anywhere, also after an await. (A command's own accessor stops working at its first await.)
+  const getService = (name: keyof typeof services): any => instantiationService.invokeFunction((accessor) => accessor.get(services[name]));
+
+  const splitLines = (text: string) => text.split(/\r\n|\r|\n/);
+  const haveSameLines = (a: string[], b: string[]) => a.length === b.length && a.every((line, i) => line === b[i]);
+  const isSameFile = (a: any, b: any) => a.toString() === b.toString();
+  const makeId = () => globalThis.crypto && globalThis.crypto.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : String(Date.now()) + Math.random().toString(16).slice(2);
+
+  // Remember finished diffs too: Ctrl+Z can bring a diff back under the same ID.
+  // Only the oldest are dropped, so the list can't grow forever.
+  const rememberOurDiff = (diffId: string) => {
+    ourDiffs.add(diffId);
+    while (ourDiffs.size > 1000) ourDiffs.delete(ourDiffs.values().next().value!);
+  };
+
+  // What Cursor does when Undo finishes one of its own agent's diffs, done for ours.
+  // Undo on a single hunk only changes the editor. Once Undo leaves no hunks (Undo File, or
+  // Undo on the last hunk), the file is saved, or deleted if the agent created it.
+  // Keep never saves: the agent's text is already on disk. (Checked against Cursor 3.29.)
+  const listenForFinishedUndo = () => {
+    const afterUndo = async ({ uri, diffId, inlineDiff }: { uri: any; diffId: string; inlineDiff: any }) => {
+      if (!ourDiffs.has(diffId)) return;
+      try {
+        const textFiles = getService("textFiles");
+        const wasNewFile = Boolean(inlineDiff) && inlineDiff.originalTextLines.length === 0;
+        if (wasNewFile) {
+          const files = getService("files");
+          const editors = getService("editors");
+          await textFiles.revert(uri, { soft: false }).catch(() => {});
+          if (await files.exists(uri)) await files.del(uri, { useTrash: true });
+          for (const editor of editors.findEditors(uri)) await editors.closeEditor(editor);
+          return;
+        }
+        // Same options Cursor uses for its agent (reason 1 = an explicit save).
+        await textFiles.save(uri, { reason: 1, force: true });
+      } catch (error) {
+        console.error("[agent-diff] could not finish Undo:", error);
+      }
+    };
+    const inlineDiffs = getService("inlineDiffs");
+    disposables.push(inlineDiffs.onDidRejectPartialDiff((event: any) => {
+      if (!event.isDone) return;
+      afterUndo({ uri: event.diffInfo.uri, diffId: event.diffInfo.diffId, inlineDiff: event.inlineDiff });
+    }));
+    disposables.push(inlineDiffs.onDidRejectDiff((event: any) => {
+      afterUndo({ uri: event.uri, diffId: event.diffId, inlineDiff: event.inlineDiff });
+    }));
+  };
+
+  // Cursor treats a text edit outside every hunk of an agent diff as already kept: it adds the
+  // edit to the diff's original text, so the edit never shows as a hunk. That is also why
+  // Ctrl+Z after Undo or Undo File brings the text back without its hunks. Cursor only does
+  // this for diffs that belong to an agent chat, so the same steps are added here for ours.
+  // (Copied from the agent-chat branch of Cursor's processOverlapEdit, Cursor 3.29.)
+  const addEditOutsideHunksToOriginal = (handler: any, edit: any, eol: any) => {
+    // Cursor's own edits while applying Keep or Undo are not user edits.
+    if (handler.isApplyingPartialRejectEdit) return;
+    const isCursorsOwnEdit = (handler.lastEdits || []).some((own: any) =>
+      own.range.startLineNumber === edit.range.startLineNumber && own.range.startColumn === edit.range.startColumn &&
+      own.range.endLineNumber === edit.range.endLineNumber && own.range.endColumn === edit.range.endColumn &&
+      (own.text ?? "") === edit.text);
+    if (isCursorsOwnEdit) return;
+
+    const diff = handler.inlineDiff;
+    const firstLine = edit.range.startLineNumber - diff.currentRange.startLineNumber + 1;
+    const lastLine = edit.range.endLineNumber - diff.currentRange.startLineNumber + 1;
+    // Cursor first trims edits that reach past the diff's lines. Those are rare, so they are
+    // left to Cursor's normal handling instead.
+    if (firstLine < 1 || lastLine > diff.newTextLines.length) return;
+
+    let linesAddedAbove = 0;
+    for (const change of handler.changes) {
+      const addedStart = change.addedRange.startLineNumber;
+      const addedEnd = change.addedRange.endLineNumberExclusive;
+      if (firstLine < addedEnd && lastLine >= addedStart) return; // The edit touches a hunk.
+      if (addedEnd <= firstLine) {
+        const removedCount = change.removedLinesOriginalRange.endLineNumberExclusive - change.removedLinesOriginalRange.startLineNumber;
+        linesAddedAbove += (addedEnd - addedStart) - removedCount;
+      }
+    }
+    const originalFirstLine = firstLine - linesAddedAbove;
+    const originalLastLine = lastLine - linesAddedAbove;
+    if (originalFirstLine < 1 || originalLastLine > diff.originalTextLines.length) return;
+    diff.originalTextLines = handler.applyEditToLines(diff.originalTextLines, {
+      startLineIndex: originalFirstLine,
+      endLineIndexInclusive: originalLastLine,
+      startColumn: edit.range.startColumn,
+      endColumn: edit.range.endColumn,
+      text: edit.text,
+      eol,
+    });
+  };
+
+  // Cursor makes a new handler when Ctrl+Z brings a diff back, so the change goes on the code
+  // all handlers share, and only acts on this tool's diffs. The first diff shows where that
+  // code is; later loads wrap it again at once. Each load wraps Cursor's own function, never
+  // an earlier wrapper, so the check runs once per edit.
+  let isEditHandlingChanged = false;
+  const changeEditHandling = (shared: any) => {
+    if (isEditHandlingChanged) return;
+    const processOverlapEdit = state.originalProcessOverlapEdit ?? (shared && shared.processOverlapEdit);
+    if (typeof processOverlapEdit !== "function" || typeof shared.applyEditToLines !== "function") {
+      console.error("[agent-diff] Cursor's diff code changed; edits outside hunks will show as hunks.");
+      return;
+    }
+    isEditHandlingChanged = true;
+    state.editHandlerPrototype = shared;
+    state.originalProcessOverlapEdit = processOverlapEdit;
+    shared.processOverlapEdit = function (this: any, edit: any, eol: any, ...rest: any[]) {
+      try {
+        // When the agent changes the file on disk, Cursor loads the new text into the editor
+        // as an edit, with this flag set. That is the agent's change, not typing, so it must
+        // stay a hunk. (Cursor 3.29, TextFileEditorModel.doUpdateTextModel.)
+        const fileModel = getService("textFiles").files.get(this.inlineDiff.uri);
+        const isReloadFromDisk = Boolean(fileModel && fileModel.ignoreDirtyOnModelContentChange);
+        if (ourDiffs.has(this.inlineDiff.id) && !isReloadFromDisk) addEditOutsideHunksToOriginal(this, edit, eol);
+      } catch (error) {
+        console.error("[agent-diff] could not handle an edit:", error);
+      }
+      return processOverlapEdit.call(this, edit, eol, ...rest);
+    };
+  };
+
+  // Set up at once, so diffs shown before this load keep working. When a Cursor service is
+  // missing, "_agentDiff.health" reports it.
+  try {
+    listenForFinishedUndo();
+  } catch (error) {
+    console.error("[agent-diff] could not listen for Undo:", error);
+  }
+  if (state.editHandlerPrototype) changeEditHandling(state.editHandlerPrototype);
+
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.show", async (_accessor: any, uri: any, originalText: string | null) => {
+    const inlineDiffs = getService("inlineDiffs");
+    const textFiles = getService("textFiles");
+    const textModels = getService("textModels");
+
+    // The agent wrote to disk. Load that text into the editor before comparing, like Cursor does.
+    await textFiles.files.resolve(uri, { reload: { async: false }, forceReadFromFile: true }).catch(() => {});
+    const reference = await textModels.createModelReference(uri);
+    try {
+      const currentLines: string[] = reference.object.textEditorModel.getLinesContent();
+      // Only build on a diff this tool made. Cursor can leave old agent diffs behind with no
+      // hunks, and their original text may be out of date. (Adding our diff still replaces any
+      // other diff on the file: Cursor allows one per file.)
+      const liveDiff = inlineDiffs.diffInfos.find((diff: any) => ourDiffs.has(diff.diffId) && isSameFile(diff.uri, uri));
+      const liveHandler = liveDiff ? inlineDiffs.getHandlerByDiffId(liveDiff.diffId) : undefined;
+      // A diff already on screen keeps its original. Cursor updates that original as hunks are
+      // kept, so kept hunks do not come back. Cursor's own agent does the same on a second edit.
+      const originalLines: string[] = liveHandler
+        ? liveHandler.inlineDiff.originalTextLines.slice()
+        : originalText == null ? [] : splitLines(originalText);
+
+      if (liveDiff) inlineDiffs.remove(liveDiff.diffId, { shouldStorePrevState: false });
+      if (haveSameLines(originalLines, currentLines)) return { diffId: null, changed: false };
+
+      const handler = await inlineDiffs.addDecorationsOnlyDiff({
+        uri,
+        generationUUID: makeId(),
+        currentRange: { startLineNumber: 1, endLineNumberExclusive: currentLines.length + 1 },
+        originalTextLines: originalLines,
+        newTextLines: currentLines,
+        prompt: "<agent-diff>",
+        attachedToPromptBar: false,
+        // Cursor's file bar and "next diff file" commands only list diffs with this source.
+        source: "speculative-full-file",
+        createdAt: Date.now(),
+        hideDeletionViewZones: false,
+        hideDecorations: false,
+      }, undefined, false);
+      if (!handler) return { diffId: null, changed: true };
+      rememberOurDiff(handler.id);
+      changeEditHandling(Object.getPrototypeOf(handler));
+      return { diffId: handler.id, changed: true };
+    } finally {
+      reference.dispose();
+    }
+  }));
+
+  // Stop showing diffs without changing any text (like Keep, but silent).
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.clear", (_accessor: any, uri: any) => {
+    const inlineDiffs = getService("inlineDiffs");
+    let clearedCount = 0;
+    for (const diff of inlineDiffs.diffInfos) {
+      if (!ourDiffs.has(diff.diffId)) continue;
+      if (uri && !isSameFile(diff.uri, uri)) continue;
+      inlineDiffs.remove(diff.diffId, { shouldStorePrevState: false });
+      clearedCount++;
+    }
+    return { cleared: clearedCount };
+  }));
+
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.list", () => {
+    return getService("inlineDiffs").diffInfos.map((diff: any) => ({
+      path: diff.uri.fsPath,
+      diffId: diff.diffId,
+      isOurs: ourDiffs.has(diff.diffId),
+    }));
+  }));
+
+  // Checks that the Cursor services and methods used above exist, so a Cursor update that
+  // renamed one shows up as a clear message instead of a broken diff. Returns a list of
+  // problems, empty when all is well.
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.health", () => {
+    const problems: string[] = [];
+    const tryService = (name: keyof typeof services) => {
+      try {
+        return getService(name);
+      } catch {
+        problems.push(`Cursor has no ${name} service`);
+        return undefined;
+      }
+    };
+    const needs = (service: any, label: string, members: string[]) => {
+      if (!service) return;
+      for (const member of members) {
+        if (typeof service[member] !== "function") problems.push(`${label} has no ${member}`);
+      }
+    };
+    const inlineDiffs = tryService("inlineDiffs");
+    needs(inlineDiffs, "the inline diff service", ["addDecorationsOnlyDiff", "getHandlerByDiffId", "remove", "onDidRejectPartialDiff", "onDidRejectDiff"]);
+    if (inlineDiffs && !Array.isArray(inlineDiffs.diffInfos)) problems.push("the inline diff service has no diffInfos list");
+    const textFiles = tryService("textFiles");
+    needs(textFiles, "the text file service", ["save", "revert"]);
+    needs(textFiles?.files, "the text file models", ["resolve", "get"]);
+    needs(tryService("textModels"), "the text model service", ["createModelReference"]);
+    needs(tryService("files"), "the file service", ["exists", "del"]);
+    needs(tryService("editors"), "the editor service", ["findEditors", "closeEditor"]);
+    return problems;
+  }));
+}

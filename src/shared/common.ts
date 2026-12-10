@@ -3,16 +3,26 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-/** Bump when the code added to Cursor changes, so `install` replaces an older copy. */
-export const PATCH_VERSION = 7;
+/**
+ * Bump when the loader added to Cursor changes, so `install` replaces an older copy. The diff
+ * code itself ships in the extension (src/renderer), so changing it needs no bump.
+ */
+export const PATCH_VERSION = 8;
 
-/** Commands the patch adds inside Cursor. The leading "_" hides them from the command palette. */
+/** Commands added inside Cursor. The leading "_" hides them from the command palette. */
 export const PATCH_COMMANDS = {
+  /** Added by the loader in Cursor's workbench file. */
+  version: "_agentDiff.version",
+  load: "_agentDiff.load",
+  /** Added by the renderer code the loader loads. */
   show: "_agentDiff.show",
   clear: "_agentDiff.clear",
   list: "_agentDiff.list",
-  version: "_agentDiff.version",
+  health: "_agentDiff.health",
 } as const;
+
+/** The renderer code's file name. The loader only loads files with this name. */
+export const RENDERER_FILE_NAME = "agent-diff-renderer.js";
 
 /** Folder where the tool keeps snapshots, backups and the list of open Cursor windows. */
 export function getDataFolder(): string {
@@ -91,6 +101,8 @@ export interface WindowInfo {
   heartbeatAt: number;
   /** Version of the code added to Cursor, or `null` when Cursor is not patched. */
   patchVersion: number | null;
+  /** Why the diff code can't work in this window. Empty when all is well. */
+  problems: string[];
 }
 
 export type RequestType = "status" | "list" | "show" | "clear";
@@ -131,4 +143,6 @@ export interface WindowStatus {
   patchVersion: number | null;
   folders: string[];
   editorVersion: string;
+  /** Why the diff code can't work in this window. Empty when all is well. */
+  problems: string[];
 }

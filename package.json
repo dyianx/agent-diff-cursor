@@ -34,8 +34,9 @@
     "check": "tsc --noEmit",
     "build:cli": "esbuild src/cli/main.ts --bundle --platform=node --format=cjs --target=node18 --outfile=dist/cli.js",
     "build:extension": "esbuild src/extension/extension.ts --bundle --platform=node --format=cjs --target=node18 --external:vscode --outfile=extension/dist/extension.js",
+    "build:renderer": "esbuild src/renderer/renderer.ts --bundle --format=esm --target=es2022 --outfile=extension/dist/agent-diff-renderer.js",
     "package:extension": "cd extension && vsce package --no-dependencies --allow-missing-repository --skip-license --out ../dist/agent-diff.vsix",
-    "build": "npm run check && npm run build:cli && npm run build:extension && npm run package:extension",
+    "build": "npm run check && npm run build:cli && npm run build:extension && npm run build:renderer && npm run package:extension",
     "prepublishOnly": "npm run build"
   },
   "devDependencies": {

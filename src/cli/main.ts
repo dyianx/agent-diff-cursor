@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { DiffInfo, PATCH_VERSION, ShowResult, WindowStatus, getWindowsFolder, toComparablePath } from "../shared/common";
 import { Scope, askAboutAgents, parseAgentNames, removeAgentSetup, setUpAgents } from "./agent-setup";
 import { findFilesChangedByCommand, rememberFilesBeforeCommand } from "./git-changes";
-import { findCursorApp, installExtension, installPatch, readPatchState, uninstallExtension, uninstallPatch } from "./patcher";
+import { findCursorApp, findCursorWarnings, installExtension, installPatch, readPatchState, uninstallExtension, uninstallPatch } from "./patcher";
 import { deleteAllSnapshots, deleteOldSnapshots, deleteSnapshot, readFileForSnapshot, readSnapshot, saveSnapshot } from "./snapshots";
 import { callWindow, findWindowForFile, listWindows } from "./windows";
 
@@ -257,6 +257,7 @@ async function printStatus(options: Options): Promise<void> {
       ? "  patch: not installed. Run: agent-diff install"
       : `  patch: version ${state.patchVersion}${state.patchVersion < PATCH_VERSION ? " (older; run install again)" : ""}`);
     if (state.isChecksumCorrect === false) console.log("  checksum: wrong, Cursor will say the install is corrupt. Run install again.");
+    for (const warning of findCursorWarnings(app)) console.log(`  ${warning}`);
   } catch (error) {
     console.log(errorMessage(error));
   }
@@ -267,6 +268,7 @@ async function printStatus(options: Options): Promise<void> {
       const status = await callWindow<WindowStatus>(window, "status");
       const patch = status.patchVersion === null ? "patch not loaded (restart Cursor after install)" : `patch version ${status.patchVersion}`;
       console.log(`  ${status.folders.join(", ") || "(no folder)"}: ${patch}`);
+      for (const problem of status.problems ?? []) console.log(`    problem: ${problem}`);
     } catch (error) {
       console.log(`  ${window.folders.join(", ")}: not answering (${errorMessage(error)})`);
     }
