@@ -130,10 +130,11 @@ first one, so the hunks cover all the edits. Hunks you already kept stay kept.
 
 **The Agent Changes panel.** While some agent edit waits for Keep or Undo, the Explorer shows an
 **Agent Changes** panel that lists those files: a green plus for a file the agent created, a light
-blue pencil for a changed one. Click a file to open it at its first change. Each row has **Undo**
-and **Keep** buttons when you point at it, and the panel's title bar has **Undo All** (it asks
-first) and **Keep All**. The panel hides once every edit is kept or undone. Cursor's own agent
-edits are not listed; they stay in Cursor's chat.
+blue pencil for a changed one. Click a file to open it at its first change. The panel has no Keep
+or Undo of its own, on purpose: there is no one button that keeps every change at once. Keep or
+undo each change, or the whole file, in the file itself, with Cursor's buttons. The panel hides
+once every edit is kept or undone. Cursor's own agent edits are not listed; they stay in Cursor's
+chat.
 
 Diffs still waiting for review come back after a window reload or after you close and start
 Cursor again, in the window that showed them. A file that changed meanwhile (another branch, a
@@ -225,6 +226,12 @@ the previous file. The ticks are kept until the review ends.
 "metarepo"), and every repository that has a branch named `feature` joins the review; the others
 are left out, and it says so. Each one compares with its own main branch. The Review panel groups
 the files by repository. Useful when a feature is split into one pull request per repository.
+
+Each repository's row has its own **End Review** button when you point at it. It ends the
+review of that repository only: in place it switches it back, with `--worktree` it closes its
+files and deletes its copy. The other repositories stay in the review, and ending the last one
+ends the whole review. A repository whose folder holds the others (a metarepo that is a git
+repository itself) ends only with the whole review.
 
 **Ending the review.** **Agent Diff: End Review** (in the panel's title bar, or the list behind the
 status bar) removes the diffs and switches each repository back to the branch it was on. If you

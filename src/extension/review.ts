@@ -24,6 +24,7 @@ import {
   markSwitching,
   readCompare,
   removeCompare,
+  removeCopy,
   runGit,
   saveCompare,
   switchBack,
@@ -54,6 +55,8 @@ export class Review {
   private readonly shownFiles = new Set<string>();
   /** Diffs being added now, so openFile can wait for one another caller started. */
   private readonly diffsBeingAdded = new Map<string, Promise<void>>();
+  /** Each shown file's diff, so ending one repository's review removes only its diffs. */
+  private readonly diffIds = new Map<string, string>();
   /** Files whose diff waits until the agent diff on them is kept or undone. */
   private readonly filesWaitingForAgent = new Map<string, ReviewNode>();
   private readonly viewed: Set<string>;
@@ -141,6 +144,7 @@ export class Review {
     register("agentDiff.previousReviewFile", () => this.openNext(-1));
     register("agentDiff.openReviewFile", (node: ReviewNode) => (node?.file ? this.openFile(node) : Promise.resolve()));
     register("agentDiff.endReview", () => this.end());
+    register("agentDiff.endReviewOfRepo", (node: ReviewNode) => (node && !node.file ? this.endRepo(node.repo) : Promise.resolve()));
 
     // Also in a window just opened for the review, which has no file open yet.
     if (isNew || vscode.window.visibleTextEditors.length === 0) {
@@ -166,6 +170,7 @@ export class Review {
           const viewedCount = node.repo.files.filter((file) => this.viewed.has(viewedKey(node.repo, file))).length;
           item.description = `${describeSides(node.repo)}  ${viewedCount}/${node.repo.files.length}`;
           item.iconPath = new vscode.ThemeIcon("repo");
+          item.contextValue = "reviewRepo";
           item.tooltip = `${node.repo.repo}\n${node.repo.sourceLabel}: ${describeComparison(node.repo)}`;
           return item;
         }
@@ -289,8 +294,10 @@ export class Review {
         this.filesWaitingForAgent.set(key, node);
         return;
       }
-      // The review ended while this diff was being added: take it away again.
-      if (this.isStopped && shown?.diffId) await this.callDiffCode(PATCH_COMMANDS.clearReview, [shown.diffId]);
+      // The review, or this repository's review, ended while this diff was being added: take it away again.
+      const isGone = this.isStopped || !this.compare.repos.includes(node.repo);
+      if (isGone && shown?.diffId) await this.callDiffCode(PATCH_COMMANDS.clearReview, [shown.diffId]);
+      else if (shown?.diffId) this.diffIds.set(key, shown.diffId);
     } catch (error) {
       this.shownFiles.delete(key);
       this.log.appendLine(`Could not show ${key}: ${error instanceof Error ? error.message : error}`);
@@ -458,6 +465,154 @@ export class Review {
       if (answer !== "End Review") return;
     }
     await closeReviewWindow(this.compare, this.log);
+  }
+
+  /**
+   * End Review of one repository of several, from its row in the panel. In place it switches that
+   * repository back; in a copy it closes its files and deletes its copy. The other repositories
+   * stay in review, and the last one ends the whole review.
+   */
+  private async endRepo(repo: ReviewedRepo): Promise<void> {
+    if (this.isStopped || !this.compare.repos.includes(repo)) return;
+    if (this.compare.repos.length === 1) return this.end();
+    const compareFolder = getCompareFolder(this.compare.id);
+    const latest = readCompare(compareFolder);
+    if (!latest || latest.ended) return this.stopEndedElsewhere();
+    // A repository whose folder holds the other ones (a metarepo that is a repository too), or,
+    // in a copy, the folder this window has open: it can only end with the whole review.
+    const holdsOthers = this.compare.repos.some((other) => other !== repo && isInside(other.folder, repo.folder));
+    if (holdsOthers || (this.compare.mode === "worktree" && isInside(this.compare.root, repo.folder))) {
+      void vscode.window.showWarningMessage(`Agent Diff: ${repo.name} holds the other repositories of this review, so it ends with the whole review (End Review at the top of the panel).`);
+      return;
+    }
+    const isInRepo = (filePath: string) => isInside(filePath, repo.folder);
+    const unsaved = vscode.workspace.textDocuments.filter((document) => document.isDirty && document.uri.scheme === "file" && isInRepo(document.uri.fsPath));
+    const edits = listReviewEdits(this.compare).filter((edit) => edit.startsWith(`${repo.name}/`));
+
+    if (this.compare.mode === "in-place") {
+      if (repo.previousHead && unsaved.length > 0) {
+        void vscode.window.showWarningMessage(`Agent Diff: save or undo your changes to ${unsaved.map((document) => path.basename(document.uri.fsPath)).join(", ")} first. Ending the review of ${repo.name} switches it back.`);
+        return;
+      }
+      if (edits.length > 0) {
+        const answer = await vscode.window.showWarningMessage(
+          `These files have changes that are not committed: ${edits.slice(0, 5).join(", ")}${edits.length > 5 ? ", ..." : ""}. Ending the review of ${repo.name} switches it back to the branch it was on; git keeps the changes when it can, and stops when it can't.`,
+          { modal: true },
+          "End Review",
+        );
+        if (answer !== "End Review") return;
+      }
+      this.log.appendLine(`Ending the review of ${this.compare.source} in ${repo.name}.`);
+      // The diffs go first, so switching the branch doesn't look like edits to them.
+      const dropped = await this.dropRepo(repo);
+      const problems = switchBack({ ...this.compare, repos: [repo] });
+      if (problems.length > 0 && !isSwitchedBack(repo) && canSwitchBackLater(repo)) {
+        // It stays in the review, so its End Review can switch it back once the way is clear.
+        this.putRepoBack(dropped);
+        for (const problem of problems) this.log.appendLine(`  ${problem}`);
+        void vscode.window.showWarningMessage(`Agent Diff: ${repo.name} stays in the review: ${problems.join("; ")}. Commit or stash what is in the way, then end its review again.`);
+        return;
+      }
+      this.forgetRepo(compareFolder, repo);
+      if (problems.length > 0) {
+        const leftOn = `${repo.name} is left on ${currentHead(repo.folder)?.name ?? "the review's commit"} (${repo.previousHead!.name} no longer exists)`;
+        for (const line of [...problems, leftOn]) this.log.appendLine(`warning: ${line}`);
+        void vscode.window.showWarningMessage(`Agent Diff: the review of ${repo.name} ended, but ${[...problems, leftOn].join("; ")}. Switch it yourself to where you want it.`);
+      } else {
+        const back = repo.previousHead ? ` Switched it back to ${repo.previousHead.name}.` : "";
+        this.log.appendLine(`Review of ${this.compare.source} ended in ${repo.name}.${back}`);
+        void vscode.window.showInformationMessage(`Agent Diff: review of ${repo.name} ended.${back}`);
+      }
+      return;
+    }
+
+    const changed = [...new Set([...edits, ...unsaved.map((document) => `${repo.name}/${path.relative(repo.folder, document.uri.fsPath).split(path.sep).join("/")}`)])];
+    if (changed.length > 0) {
+      const answer = await vscode.window.showWarningMessage(
+        `You changed ${changed.length} file(s) in the copy of ${repo.name}: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", ..." : ""}. Ending its review deletes the copy and those changes.`,
+        { modal: true },
+        "End Review",
+      );
+      if (answer !== "End Review") return;
+    }
+    this.log.appendLine(`Ending the review of ${this.compare.source} in ${repo.name}: deleting its copy.`);
+    await revertDocuments(unsaved);
+    await this.dropRepo(repo);
+    // Its files are about to be deleted: close their tabs, so Cursor doesn't keep them open as missing files.
+    const copyTabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs)
+      .filter((tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === "file" && isInRepo(tab.input.uri.fsPath));
+    if (copyTabs.length > 0) await vscode.window.tabGroups.close(copyTabs).then(undefined, () => false);
+    const problem = removeCopy(compareFolder, repo);
+    this.forgetRepo(compareFolder, repo);
+    if (problem) {
+      // What is left goes with the rest of the review's folder when the review ends.
+      this.log.appendLine(`warning: ${problem}`);
+      void vscode.window.showWarningMessage(`Agent Diff: the review of ${repo.name} ended, but ${problem}. It is deleted when the whole review ends.`);
+    } else {
+      void vscode.window.showInformationMessage(`Agent Diff: review of ${repo.name} ended. Its copy is deleted.`);
+    }
+  }
+
+  /** Stop showing one repository of the review: its rows, its diffs and its deleted files' pages. */
+  private async dropRepo(repo: ReviewedRepo): Promise<{ repo: ReviewedRepo; index: number; node: ReviewNode }> {
+    const index = this.compare.repos.indexOf(repo);
+    this.compare.repos.splice(index, 1);
+    const nodeIndex = this.repoNodes.findIndex((node) => node.repo === repo);
+    const [node] = this.repoNodes.splice(nodeIndex, 1);
+    const keys = repo.files.map((file) => viewedKey(repo, file));
+    // A diff being added now sees the repository is gone and takes itself away.
+    await Promise.all(keys.map((key) => this.diffsBeingAdded.get(key)).filter(Boolean));
+    const ids: string[] = [];
+    for (const key of keys) {
+      const id = this.diffIds.get(key);
+      if (id) ids.push(id);
+      this.diffIds.delete(key);
+      this.shownFiles.delete(key);
+      this.filesWaitingForAgent.delete(key);
+    }
+    if (ids.length > 0) {
+      try {
+        await this.callDiffCode(PATCH_COMMANDS.clearReview, ids);
+      } catch (error) {
+        this.log.appendLine(`Could not remove the diffs of ${repo.name}: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    const prefix = `/${repo.name}/`;
+    const deletedFileTabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs)
+      .filter((tab) => tab.input instanceof vscode.TabInputText && tab.input.uri.scheme === DELETED_FILE_SCHEME && tab.input.uri.path.startsWith(prefix));
+    if (deletedFileTabs.length > 0) await vscode.window.tabGroups.close(deletedFileTabs).then(undefined, () => false);
+    this.updateCounts();
+    this.treeChanged.fire(undefined);
+    return { repo, index, node };
+  }
+
+  /** Undo dropRepo: the repository could not switch back, so it stays in the review. */
+  private putRepoBack(dropped: { repo: ReviewedRepo; index: number; node: ReviewNode }): void {
+    this.compare.repos.splice(dropped.index, 0, dropped.repo);
+    this.repoNodes.splice(dropped.index, 0, dropped.node);
+    this.updateCounts();
+    this.treeChanged.fire(undefined);
+    const nodes = this.fileNodes.get(dropped.repo)!;
+    for (const document of vscode.workspace.textDocuments) void this.showDiffFor(document.uri);
+    if (this.files.length <= SHOW_ALL_UP_TO) {
+      void (async () => {
+        for (const node of nodes) await this.showDiff(node, this.uriOf(node));
+      })();
+    }
+  }
+
+  /** The review's record forgets the repository, so "agent-diff compare --end" leaves it alone too. */
+  private forgetRepo(compareFolder: string, repo: ReviewedRepo): void {
+    const now = readCompare(compareFolder) ?? this.compare;
+    try {
+      saveCompare({
+        ...now,
+        repos: now.repos.filter((other) => other.folder !== repo.folder),
+        viewed: (now.viewed ?? []).filter((key) => !key.startsWith(`${repo.name}/`)),
+      });
+    } catch (error) {
+      this.log.appendLine(`Could not save the review without ${repo.name}: ${error instanceof Error ? error.message : error}`);
+    }
   }
 
   /** Stop showing the review in this window. Changes nothing on disk. */

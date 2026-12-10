@@ -337,6 +337,25 @@ function readOldWorktree(compareFolder: string): { repo: string; folder: string 
 }
 
 /**
+ * Delete one copy of a worktree review whose other copies stay (End Review of one repository).
+ * Returns a problem, or undefined when it went.
+ */
+export function removeCopy(compareFolder: string, repo: ReviewedRepo): string | undefined {
+  // Only a copy inside the review's own folder: never a worktree of the user's.
+  if (!isInside(repo.folder, compareFolder) || isInside(compareFolder, repo.folder)) return `${repo.folder} is not a copy of this review`;
+  // Git also forgets the worktree this way. When it fails (files in use), the folder is removed below.
+  if (fs.existsSync(repo.repo)) runGit(repo.repo, ["worktree", "remove", "--force", repo.folder]);
+  try {
+    fs.rmSync(repo.folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  } catch (error) {
+    return `could not delete ${repo.folder}: ${error instanceof Error ? error.message : error}`;
+  } finally {
+    if (fs.existsSync(repo.repo)) runGit(repo.repo, ["worktree", "prune"]);
+  }
+  return undefined;
+}
+
+/**
  * Delete what the review left on disk: in a worktree review the copies, in place only
  * compare.json. Returns a problem, or undefined when all went.
  */
