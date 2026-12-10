@@ -130,7 +130,8 @@ first one, so the hunks cover all the edits. Hunks you already kept stay kept.
 
 **The Agent Changes panel.** While some agent edit waits for Keep or Undo, the Explorer shows an
 **Agent Changes** panel that lists those files: a green plus for a file the agent created, a light
-blue pencil for a changed one. Click a file to open it at its first change. The panel has no Keep
+blue pencil for a changed one, each by its whole path with the file name picked out. Click a
+file to open it at its first change. The panel has no Keep
 or Undo of its own, on purpose: there is no one button that keeps every change at once. Keep or
 undo each change, or the whole file, in the file itself, with Cursor's buttons. The panel hides
 once every edit is kept or undone. Cursor's own agent edits are not listed; they stay in Cursor's
@@ -176,7 +177,7 @@ from the main branch (`git merge-base`). Changes made on the main branch since t
    empty page with all their lines in red. A renamed file is compared with its old name, so only
    what changed besides the move shows.
 
-![A review of the branch feature/discounts against dev in two repositories, shop-api and shop-web: the Review panel groups the files by repository, each file with an icon for changed, added, deleted or renamed and its folder beside it, and cart.ts shows its changes as inline diffs without Keep or Undo](docs/review.png)
+![A review of the branch feature/discounts against dev in two repositories, shop-api and shop-web: the Review panel groups the files by repository, each file by its whole path with the file name picked out, an icon for changed, added, deleted or renamed, and cart.ts shows its changes as inline diffs without Keep or Undo](docs/review.png)
 
 `--destination <branch>` compares with another branch instead of the main branch (`origin/HEAD`,
 then `main` or `master`). A remote branch such as `origin/feature` works too; with no local
@@ -217,7 +218,9 @@ Undo. Once you keep or undo it, the review's diff comes back.
 **The Review panel.** The Explorer gets a **Review** panel that lists the changed files, each with
 a **Viewed** tick, like a pull request page. An icon and colour show what happened to each file: a
 green plus for added, a light blue pencil for changed, a red bin for deleted, and a purple arrow for
-renamed (with the old name beside it). Opening a file puts the cursor on its first change. The
+renamed (with the old name beside it). Each file shows its whole path, `app/icons/help.svg`,
+with the file name in the highlight colour so it stands out. Opening a file puts the cursor on its
+first change. The
 status bar shows
 `feature 2/5 viewed`. **Alt+F5** opens the next file you haven't ticked; **Shift+Alt+F5** goes to
 the previous file. The ticks are kept until the review ends.
@@ -246,9 +249,15 @@ back (say, a file in the way), the review stays: clear the way as it says, then 
 **`--worktree`: review in a separate copy.** With `--worktree`, your checkout is left as it is.
 The tool makes a copy of each repository on the branch (a git worktree, in the tool's data
 folder, never in your project), and opens it in a new Cursor window. Ending the review closes the
-window and deletes the copies; if you changed files in them, it asks first. If you close the
-window yourself, the copies stay until the next `compare`, which deletes them (unless you changed
-files in them).
+window and deletes the copies; if you changed files in them, it asks first. Closing the window
+yourself doesn't end the review, so the copies stay. To keep them from piling up out of sight:
+
+- When Cursor starts and a review copy has no window open, a notice says so, with **Open It** and
+  **End Review**.
+- `agent-diff status` lists every review: its folder, whether its window is open, and how many
+  files you changed in it.
+- `agent-diff cleanup` deletes the copies whose window is closed, unless you changed files in
+  them, and says what it deleted and what it kept. The next `compare` does the same.
 
 A fresh copy only has the files git tracks: no `.env`, no `node_modules`, no build output. It's
 fine for reading, but running the code there means setting it up first.
@@ -286,9 +295,10 @@ Run `agent-diff help` for the list, and `agent-diff help <command>` (or `agent-d
 | `show <file>... [--open]` | Show the changes since the snapshot in Cursor. `--open` also opens the file in a tab without taking focus. |
 | `clear [<file>...]` | Stop showing this tool's diffs and forget the snapshots. No file means all of them. |
 | `list` | List the inline diffs in each open Cursor window, marked "this tool", "review" or "Cursor". |
-| `status` | Show whether Cursor is patched, which windows are reachable, and the open branch reviews. |
+| `status` | Show whether Cursor is patched, which windows are reachable, and the open branch reviews: each one's folder, whether its window is open, and your changes in it. |
 | `compare --source <ref> [--destination <ref>] [--merged] [--worktree [<name>]]` | Review a branch as inline diffs, like a pull request, or one commit against another. `--merged` reviews the result of merging. `--worktree` reviews in a new copy; `--worktree <name>` in a worktree you keep. In a folder of several repositories, reviews every one that has the branch. |
 | `compare --end [--force]` | End the open branch reviews: switch the branches back, or close and delete the copies. |
+| `cleanup` | Delete the `--worktree` review copies whose window is closed, unless you changed files in them. Says what it deleted and what it kept. |
 | `install`, `setup`, `uninstall` | See [Install](#install), [Configure](#configure) and [Uninstall](#uninstall). |
 
 `snapshot`, `show` and `clear` never fail the agent. Problems are printed as warnings and the
@@ -405,7 +415,8 @@ Start with:
 agent-diff status
 ```
 
-It shows whether Cursor is patched, which windows are reachable, and any open branch reviews.
+It shows whether Cursor is patched, which windows are reachable, and any open branch reviews,
+with each one's folder and whether its window is open.
 
 - **Cursor says the installation "appears to be corrupt".** Cursor's files were patched or
   unpatched while it was running. Quit Cursor completely and start it again. If the notice stays,

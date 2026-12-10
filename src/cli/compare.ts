@@ -477,30 +477,48 @@ function makeWorktrees(start: Omit<Compare, "root" | "repos">, root: string, pla
  * Remove what is left of reviews nobody has open any more: copies of worktree reviews, and
  * reviews that were ended. A worktree review with changes of the user's is kept. In-place reviews
  * stay until they are ended, since they still have to switch the branches back.
+ * With `tellAll` ("agent-diff cleanup") it also says what it deleted and every review it kept.
  */
-export function removeLeftoverReviews(): string[] {
+export function removeLeftoverReviews(tellAll = false): string[] {
   const openFolders = listWindows().flatMap((window) => window.folders);
   const lines: string[] = [];
+  const kept = (line: string) => {
+    if (tellAll) lines.push(line);
+  };
   for (const { folder, compare } of listCompares()) {
     if (compare?.ended && isOpenInPlace(folder, compare)) {
       lines.push(`The review of ${compare.source} was stopped while it switched branches. Switch them back with: agent-diff compare --end`);
       continue;
     }
     // Another run may be making these copies right now.
-    if (compare?.ended && compare.mode === "worktree" && isSwitching(folder) && Date.now() - compare.createdAt < MAKING_TIMEOUT_MS) continue;
+    if (compare?.ended && compare.mode === "worktree" && isSwitching(folder) && Date.now() - compare.createdAt < MAKING_TIMEOUT_MS) {
+      kept(`Kept the review of ${compare.source}: its copies are being made.`);
+      continue;
+    }
     if (compare && !compare.ended) {
-      if (compare.mode === "in-place") continue;
-      if (openFolders.some((open) => isInside(compare.root, open))) continue;
+      if (compare.mode === "in-place") {
+        kept(`Kept the review of ${compare.source} in ${compare.root}: it switched your checkout, so only "agent-diff compare --end" ends it.`);
+        continue;
+      }
+      if (openFolders.some((open) => isInside(compare.root, open))) {
+        kept(`Kept the review of ${compare.source}: its window is open (${compare.root}).`);
+        continue;
+      }
       // No window has shown it yet: Cursor may still be opening it, or the user was told to open it.
-      if (!compare.windowFolder && Date.now() - compare.createdAt < NOT_SHOWN_KEPT_MS) continue;
+      if (!compare.windowFolder && Date.now() - compare.createdAt < NOT_SHOWN_KEPT_MS) {
+        kept(`Kept the review of ${compare.source}: it was made less than a day ago and no window has shown it yet (${compare.root}).`);
+        continue;
+      }
       if (listReviewEdits(compare).length > 0) {
-        lines.push(`Kept the old review of ${compare.source}: it has changes of yours. To delete them, run: agent-diff compare --end --force (this ends every open review, and deletes the changes made in their copies)`);
+        lines.push(`Kept the old review of ${compare.source}: it has changes of yours (${compare.root}). To delete them, run: agent-diff compare --end --force (this ends every open review, and deletes the changes made in their copies)`);
         continue;
       }
     }
     const problem = removeCompare(folder, compare);
     if (problem) lines.push(`warning: ${problem}`);
+    else if (tellAll) lines.push(compare && !compare.ended ? `Deleted the copy of the review of ${compare.source}: ${compare.root}` : `Deleted what was left of an ended review: ${folder}`);
   }
+  if (tellAll && lines.length === 0) lines.push("No review copies to clean up.");
   return lines;
 }
 
@@ -825,7 +843,7 @@ export async function endCompares(force: boolean): Promise<string[]> {
         } catch {
           // The folder is gone already.
         }
-        lines.push(`warning: ${closeProblem} Its copy is deleted on the next compare.`);
+        lines.push(`warning: ${closeProblem} Its copy is deleted by "agent-diff cleanup", or the next compare.`);
         continue;
       }
     }
@@ -871,10 +889,21 @@ async function closeReviewWindow(compare: Compare, force: boolean): Promise<{ pr
 }
 
 export function describeReviews(): string[] {
+  const openFolders = listWindows().flatMap((window) => window.folders);
   return listCompares().map(({ folder, compare }) => {
     if (!compare) return `  (from an older version, delete with agent-diff compare --end) ${folder}`;
     const how = compare.mode === "in-place" ? "in place" : "separate copy";
     const state = compare.ended ? (isOpenInPlace(folder, compare) ? ", stopped while switching branches" : isSwitching(folder) ? ", making its copies" : ", ended") : "";
-    return `  ${compare.source} (${how}${state}): ${compare.repos.map((repo) => repo.name).join(", ")} in ${compare.root}`;
+    const line = `  ${compare.source} (${how}${state}): ${compare.repos.map((repo) => repo.name).join(", ")} in ${compare.root}`;
+    if (compare.ended) return line;
+    const isWindowOpen = openFolders.some((open) => isInside(compare.root, open));
+    const edits = listReviewEdits(compare);
+    const changes = edits.length === 0 ? "" : compare.mode === "in-place"
+      ? `, ${plural(edits.length, "file")} not committed`
+      : `, you changed ${plural(edits.length, "file")} in it`;
+    const hint = compare.mode === "worktree" && !isWindowOpen
+      ? edits.length === 0 ? " (delete it with: agent-diff cleanup)" : " (open it, or delete it and your changes with: agent-diff compare --end --force)"
+      : "";
+    return `${line}\n    ${isWindowOpen ? "window open" : "no window open"}${changes}${hint}`;
   });
 }

@@ -31,7 +31,7 @@ import {
   viewedKey,
 } from "../shared/compares";
 import { readTextOrSkipReason } from "../shared/snapshots";
-import { firstChangedLine, placeCursor, setRowLook } from "./file-rows";
+import { firstChangedLine, pathLabel, placeCursor, setRowLook } from "./file-rows";
 import { CallDiffCode } from "./saved-diffs";
 
 /**
@@ -175,10 +175,8 @@ export class Review {
           return item;
         }
         const file = node.file;
-        const item = new vscode.TreeItem(path.posix.basename(file.path));
-        const folder = path.posix.dirname(file.path);
-        const from = file.oldPath ? `from ${file.oldPath}` : "";
-        item.description = [folder === "." ? "" : folder, from].filter(Boolean).join("  ");
+        const item = new vscode.TreeItem(pathLabel(file.path));
+        if (file.oldPath) item.description = `from ${file.oldPath}`;
         setRowLook(item, file.kind, `/review/${node.repo.name}/${file.path}`);
         item.tooltip = file.oldPath ? `${file.oldPath} -> ${file.path} (renamed)` : `${file.path} (${file.kind})`;
         item.checkboxState = this.viewed.has(viewedKey(node.repo, file))
@@ -688,7 +686,7 @@ export async function closeReviewWindow(compare: Compare, log: vscode.OutputChan
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     }).unref();
   } catch (error) {
-    // The next "agent-diff compare" deletes it then.
+    // "agent-diff cleanup" or the next "agent-diff compare" deletes it then.
     log.appendLine(`Could not start the clean-up: ${error instanceof Error ? error.message : error}`);
   }
   try {

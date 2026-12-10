@@ -33,8 +33,9 @@ import {
   makePrivateFolder,
   writeJsonFile,
 } from "../shared/common";
-import { Compare, findCompareForFolders, getCompareFolder, getComparesFolder, isInside, listCompares, readCompare, saveCompare } from "../shared/compares";
+import { Compare, findCompareForFolders, getCompareFolder, getComparesFolder, isInside, listCompares, listReviewEdits, readCompare, removeCompare, saveCompare } from "../shared/compares";
 import { findCursorApp, installPatch, readPatchState } from "../cli/patcher";
+import { listWindows } from "../cli/windows";
 import { AgentChanges } from "./agent-changes";
 import { registerRowColours } from "./file-rows";
 import { Review, closeReviewWindow, findUnsavedInReview, revertDocuments } from "./review";
@@ -44,6 +45,11 @@ import { SavedDiffs, getWindowKey } from "./saved-diffs";
 const SCAN_EVERY_MS = 1_000;
 /** Answers the CLI never picked up (it gave up first) are removed after this long. */
 const OLD_RESPONSE_MS = 60_000;
+/** At start, Cursor opens its other windows too: wait for them before saying a review copy has none. */
+const LEFT_COPIES_CHECK_AFTER_MS = 20_000;
+/** In each review folder, when a window last told about it, so the other windows don't tell again. */
+const LEFT_COPY_NOTICE_FILE = "left-notice";
+const LEFT_COPY_NOTICE_EVERY_MS = 60 * 60 * 1000;
 
 let stopWindow: (() => void) | undefined;
 /** Why the diff code can't work in this window. Empty when all is well. */
@@ -107,6 +113,67 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   await savedDiffs.start();
   const compare = findCompareForFolders(getOpenFolders(), getWindowKey());
   if (compare) await showReview(compare, false);
+  const leftCopiesTimer = setTimeout(() => void tellAboutLeftCopies().catch((error) => log.appendLine(`Could not look for review copies left behind: ${errorMessage(error)}`)), LEFT_COPIES_CHECK_AFTER_MS);
+  context.subscriptions.push({ dispose: () => clearTimeout(leftCopiesTimer) });
+}
+
+/**
+ * A review in a copy ends only with End Review: closing its window leaves the copy, out of sight.
+ * At start, one window says so for each such copy, and offers to open it or end it.
+ */
+async function tellAboutLeftCopies(): Promise<void> {
+  const openFolders = listWindows().flatMap((window) => window.folders);
+  for (const { folder, compare } of listCompares()) {
+    if (!compare || compare.ended || compare.mode !== "worktree" || !compare.windowFolder) continue;
+    if (openFolders.some((open) => isInside(compare.root, open))) continue;
+    const noticeFile = path.join(folder, LEFT_COPY_NOTICE_FILE);
+    try {
+      if (Date.now() - fs.statSync(noticeFile).mtimeMs < LEFT_COPY_NOTICE_EVERY_MS) continue;
+    } catch {
+      // Never told yet.
+    }
+    try {
+      fs.writeFileSync(noticeFile, "");
+    } catch {
+      continue; // The review folder went away.
+    }
+    void offerLeftCopy(folder, compare);
+  }
+}
+
+async function offerLeftCopy(folder: string, compare: Compare): Promise<void> {
+  const answer = await vscode.window.showInformationMessage(
+    `Agent Diff: the review of ${compare.source} (${compare.repos.map((repo) => repo.name).join(", ")}) is still open in a copy, but no window shows it. The copy is in ${compare.root}.`,
+    "Open It",
+    "End Review",
+  );
+  const latest = readCompare(folder);
+  if (!latest || latest.ended) return;
+  if (answer === "Open It") {
+    await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(latest.root), { forceNewWindow: true });
+    return;
+  }
+  if (answer !== "End Review") return;
+  if (listWindows().some((window) => window.folders.some((open) => isInside(latest.root, open)))) {
+    void vscode.window.showInformationMessage(`Agent Diff: the review of ${latest.source} is open in a window now. End it there.`);
+    return;
+  }
+  const edits = listReviewEdits(latest);
+  if (edits.length > 0) {
+    const sure = await vscode.window.showWarningMessage(
+      `You changed ${edits.length} file(s) in the copy: ${edits.slice(0, 5).join(", ")}${edits.length > 5 ? ", ..." : ""}. Ending the review deletes the copy and those changes.`,
+      { modal: true },
+      "End Review",
+    );
+    if (sure !== "End Review") return;
+  }
+  const problem = removeCompare(folder, latest);
+  if (problem) {
+    log.appendLine(`warning: ${problem}`);
+    void vscode.window.showWarningMessage(`Agent Diff: the review of ${latest.source} ended, but ${problem}. "agent-diff cleanup" tries again.`);
+  } else {
+    void vscode.window.showInformationMessage(`Agent Diff: review of ${latest.source} ended. Its copy is deleted.`);
+  }
 }
 
 /**

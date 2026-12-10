@@ -36,6 +36,16 @@ export function setRowLook(item: vscode.TreeItem, kind: RowKind, rowPath: string
   item.resourceUri = vscode.Uri.from({ scheme: ROW_SCHEME, path: rowPath.startsWith("/") ? rowPath : `/${rowPath}`, query: kind });
 }
 
+/**
+ * A row's text: the file's whole path (with "/"), the file name drawn in the highlight colour so
+ * it stands out from its folders.
+ */
+export function pathLabel(filePath: string): vscode.TreeItemLabel {
+  const label = filePath.split("\\").join("/");
+  const nameStart = label.lastIndexOf("/") + 1;
+  return { label, highlights: nameStart > 0 ? [[nameStart, label.length]] : [] };
+}
+
 /** The first line (from 0) where the editor's text differs from `before`. `null`: there was no file. */
 export function firstChangedLine(before: string | null, document: vscode.TextDocument): number {
   if (!before) return 0;

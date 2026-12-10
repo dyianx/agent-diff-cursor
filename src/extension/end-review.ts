@@ -28,7 +28,7 @@ async function main(): Promise<void> {
     await sleep(1000);
     if (!removeCompare(compareFolder, readCompare(compareFolder))) return;
   }
-  // Still there: the next "agent-diff compare" removes it, since it is marked as ended.
+  // Still there: "agent-diff cleanup" or the next "agent-diff compare" removes it, since it is marked as ended.
 }
 
 void main();

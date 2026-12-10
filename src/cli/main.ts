@@ -370,6 +370,9 @@ async function main(): Promise<number> {
     case "status":
       await printStatus(options);
       return 0;
+    case "cleanup":
+      for (const line of removeLeftoverReviews(true)) console.log(line);
+      return 0;
     case "compare": {
       if (options.end) {
         const endLines = await endCompares(options.force);

@@ -6,7 +6,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { DiffOriginal, PATCH_COMMANDS } from "../shared/common";
-import { firstChangedLine, placeCursor, setRowLook } from "./file-rows";
+import { firstChangedLine, pathLabel, placeCursor, setRowLook } from "./file-rows";
 import { CallDiffCode } from "./saved-diffs";
 
 const VIEW_ID = "agentDiff.agentChanges";
@@ -85,9 +85,7 @@ export class AgentChanges implements vscode.Disposable {
       getChildren: (file) => (file ? [] : this.files),
       getTreeItem: (file) => {
         const relative = vscode.workspace.asRelativePath(file.path);
-        const item = new vscode.TreeItem(path.basename(file.path));
-        const folder = path.dirname(relative);
-        item.description = folder === "." ? "" : folder.split(path.sep).join("/");
+        const item = new vscode.TreeItem(pathLabel(relative));
         setRowLook(item, file.isNewFile ? "added" : "changed", file.path.split(path.sep).join("/"));
         item.tooltip = `${relative} (${file.isNewFile ? "new file" : "changed"})`;
         item.command = { command: "agentDiff.openAgentFile", title: "Open", arguments: [file] };
