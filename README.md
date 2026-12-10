@@ -175,7 +175,7 @@ from the main branch (`git merge-base`). Changes made on the main branch since t
    empty page with all their lines in red. A renamed file is compared with its old name, so only
    what changed besides the move shows.
 
-![A review of the branch feature/discounts in Cursor: the Review panel lists two changed files, an added one, a deleted one and a renamed one, each with its icon, and cart.ts shows its changes as inline diffs without Keep or Undo](docs/review.png)
+![A review of the branch feature/discounts against dev in two repositories, shop-api and shop-web: the Review panel groups the files by repository, each file with an icon for changed, added, deleted or renamed and its folder beside it, and cart.ts shows its changes as inline diffs without Keep or Undo](docs/review.png)
 
 `--destination <branch>` compares with another branch instead of the main branch (`origin/HEAD`,
 then `main` or `master`). A remote branch such as `origin/feature` works too; with no local
