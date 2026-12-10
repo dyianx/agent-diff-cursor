@@ -31,7 +31,7 @@ import {
   viewedKey,
 } from "../shared/compares";
 import { readTextOrSkipReason } from "../shared/snapshots";
-import { firstChangedLine, pathLabel, placeCursor, setRowLook } from "./file-rows";
+import { firstChangedLine, folderItem, makeFolderTree, nameOf, placeCursor, setRowLook } from "./file-rows";
 import { showBriefly } from "./notices";
 import { CallDiffCode } from "./saved-diffs";
 
@@ -49,7 +49,8 @@ const VIEW_ID = "agentDiff.review";
  */
 const SHOW_ALL_UP_TO = 300;
 
-type ReviewNode = { repo: ReviewedRepo; file?: ComparedFile };
+/** A row of the panel: a repository, a folder in it (its path, with "/"), or a file. */
+type ReviewNode = { repo: ReviewedRepo; file?: ComparedFile; folder?: string };
 
 export class Review {
   private readonly disposables: vscode.Disposable[] = [];
@@ -80,12 +81,38 @@ export class Review {
     this.viewed = new Set(compare.viewed ?? []);
     this.savedViewed = new Set(this.viewed);
     // The panel needs the same node objects every time it asks.
+    this.isMulti = compare.repos.length > 1;
     this.repoNodes = compare.repos.map((repo) => ({ repo }));
-    this.fileNodes = new Map(compare.repos.map((repo) => [repo, repo.files.map((file) => ({ repo, file }))]));
+    for (const repoNode of this.repoNodes) {
+      const repo = repoNode.repo;
+      const tree = makeFolderTree<ReviewNode, ReviewNode>(
+        repo.files.map((file) => ({ repo, file })),
+        (node) => node.file!.path.split("/"),
+        (folder) => ({ repo, folder }),
+      );
+      this.fileNodes.set(repo, tree.inOrder);
+      this.childNodes.set(repoNode, tree.top);
+      for (const [folder, rows] of tree.childrenOf) this.childNodes.set(folder, rows);
+      for (const [row, folder] of tree.parentOf) this.parentNodes.set(row, folder);
+      if (this.isMulti) for (const row of tree.top) this.parentNodes.set(row, repoNode);
+    }
   }
 
+  /** Several repositories: each gets a row, with its folders and files under it. */
+  private readonly isMulti: boolean;
   private readonly repoNodes: ReviewNode[];
-  private readonly fileNodes: Map<ReviewedRepo, ReviewNode[]>;
+  /** Each repository's files, in the order the panel shows them. */
+  private readonly fileNodes = new Map<ReviewedRepo, ReviewNode[]>();
+  /** The rows under each repository and folder. */
+  private readonly childNodes = new Map<ReviewNode, ReviewNode[]>();
+  /** The row each row is under, so the panel can show a file's row. */
+  private readonly parentNodes = new Map<ReviewNode, ReviewNode>();
+
+  /** The files under a repository's or a folder's row. */
+  private filesUnder(node: ReviewNode): ReviewNode[] {
+    if (node.file) return [node];
+    return (this.childNodes.get(node) ?? []).flatMap((child) => this.filesUnder(child));
+  }
 
   private get files(): ReviewNode[] {
     return this.compare.repos.flatMap((repo) => this.fileNodes.get(repo)!);
@@ -116,7 +143,7 @@ export class Review {
     this.disposables.push(this.tree, this.treeChanged);
     this.disposables.push(this.tree.onDidChangeCheckboxState((event) => {
       for (const [node, state] of event.items) {
-        const files = node.file ? [node] : this.fileNodes.get(node.repo)!;
+        const files = this.filesUnder(node);
         for (const item of files) {
           const key = viewedKey(item.repo, item.file!);
           if (state === vscode.TreeItemCheckboxState.Checked) this.viewed.add(key);
@@ -145,7 +172,7 @@ export class Review {
     register("agentDiff.previousReviewFile", () => this.openNext(-1));
     register("agentDiff.openReviewFile", (node: ReviewNode) => (node?.file ? this.openFile(node) : Promise.resolve()));
     register("agentDiff.endReview", () => this.end());
-    register("agentDiff.endReviewOfRepo", (node: ReviewNode) => (node && !node.file ? this.endRepo(node.repo) : Promise.resolve()));
+    register("agentDiff.endReviewOfRepo", (node: ReviewNode) => (node && !node.file && !node.folder ? this.endRepo(node.repo) : Promise.resolve()));
 
     // Also in a window just opened for the review, which has no file open yet.
     if (isNew || vscode.window.visibleTextEditors.length === 0) {
@@ -158,14 +185,15 @@ export class Review {
   }
 
   private makeTreeData(): vscode.TreeDataProvider<ReviewNode> {
-    const isMulti = this.compare.repos.length > 1;
     return {
       onDidChangeTreeData: this.treeChanged.event,
       getChildren: (node) => {
-        if (node) return node.file ? [] : this.fileNodes.get(node.repo)!;
-        return isMulti ? this.repoNodes : this.files;
+        if (node) return this.childNodes.get(node) ?? [];
+        if (this.isMulti) return this.repoNodes;
+        return this.repoNodes[0] ? this.childNodes.get(this.repoNodes[0]) ?? [] : [];
       },
       getTreeItem: (node) => {
+        if (node.folder !== undefined) return folderItem(nameOf(node.folder), node.folder);
         if (!node.file) {
           const item = new vscode.TreeItem(node.repo.name, vscode.TreeItemCollapsibleState.Expanded);
           const viewedCount = node.repo.files.filter((file) => this.viewed.has(viewedKey(node.repo, file))).length;
@@ -176,7 +204,7 @@ export class Review {
           return item;
         }
         const file = node.file;
-        const item = new vscode.TreeItem(pathLabel(file.path));
+        const item = new vscode.TreeItem(nameOf(file.path));
         if (file.oldPath) item.description = `from ${file.oldPath}`;
         setRowLook(item, file.kind, `/review/${node.repo.name}/${file.path}`);
         item.tooltip = file.oldPath ? `${file.oldPath} -> ${file.path} (renamed)` : `${file.path} (${file.kind})`;
@@ -186,7 +214,7 @@ export class Review {
         item.command = { command: "agentDiff.openReviewFile", title: "Open", arguments: [node] };
         return item;
       },
-      getParent: (node) => (node.file && isMulti ? this.repoNodes.find((repoNode) => repoNode.repo === node.repo) : undefined),
+      getParent: (node) => this.parentNodes.get(node),
     };
   }
 
@@ -356,10 +384,11 @@ export class Review {
     const items: Item[] = [];
     for (const repo of this.compare.repos) {
       if (this.compare.repos.length > 1) items.push({ label: repo.name, kind: vscode.QuickPickItemKind.Separator });
-      for (const file of repo.files) {
+      for (const node of this.fileNodes.get(repo)!) {
+        const file = node.file!;
         const isViewed = this.viewed.has(viewedKey(repo, file));
         const description = file.oldPath ? `renamed from ${file.oldPath}` : file.kind;
-        items.push({ label: `${isViewed ? "$(check)" : "$(circle-large-outline)"} ${file.path}`, description, node: this.nodeFor(repo, file) });
+        items.push({ label: `${isViewed ? "$(check)" : "$(circle-large-outline)"} ${file.path}`, description, node });
       }
     }
     items.push({ label: "", kind: vscode.QuickPickItemKind.Separator });

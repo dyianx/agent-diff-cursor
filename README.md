@@ -125,8 +125,8 @@ first one, so the hunks cover all the edits. Hunks you already kept stay kept.
 
 **The Agent Changes panel.** While some agent edit waits for Keep or Undo, the Explorer shows an
 **Agent Changes** panel that lists those files: a green plus for a file the agent created, a light
-blue pencil for a changed one, each by its whole path with the file name picked out. Click a
-file to open it at its first change. The panel has no Keep or Undo of its own, on purpose: there
+blue pencil for a changed one, in their folders, one row per folder. Click a file to open it
+at its first change. The panel has no Keep or Undo of its own, on purpose: there
 is no one button that keeps every change at once. Keep or undo each change, or the whole file, in
 the file itself, with Cursor's buttons. The panel hides once every edit is kept or undone.
 Cursor's own agent edits are not listed; they stay in Cursor's chat.
@@ -171,7 +171,7 @@ from the main branch (`git merge-base`). Changes made on the main branch since t
    empty page with all their lines in red. A renamed file is compared with its old name, so only
    what changed besides the move shows.
 
-![A review of the branch feature/discounts against dev in two repositories, shop-api and shop-web: the Review panel groups the files by repository, each file by its whole path with the file name picked out, an icon for changed, added, deleted or renamed, and cart.ts shows its changes as inline diffs without Keep or Undo](docs/review.png)
+![A review of the branch feature/discounts against dev in two repositories, shop-api and shop-web: the Review panel groups the files by repository and folder, an icon for changed, added, deleted or renamed, and cart.ts shows its changes as inline diffs without Keep or Undo](docs/review.png)
 
 `--destination <branch>` compares with another branch instead of the main branch (`origin/HEAD`,
 then `main` or `master`). A remote branch such as `origin/feature` works too; with no local
@@ -212,8 +212,8 @@ Undo. Once you keep or undo it, the review's diff comes back.
 **The Review panel.** The Explorer gets a **Review** panel that lists the changed files, each with
 a **Viewed** tick, like a pull request page. An icon and colour show what happened to each file: a
 green plus for added, a light blue pencil for changed, a red bin for deleted, and a purple arrow for
-renamed (with the old name beside it). Each file shows its whole path, `app/icons/help.svg`,
-with the file name in the highlight colour so it stands out. Opening a file puts the cursor on its
+renamed (with the old name beside it). The files sit in their folders, one row per folder, as in
+the Explorer: `app` holds `icons`, which holds `help.svg`. Opening a file puts the cursor on its
 first change. The status bar shows `feature 2/5 viewed`. **Alt+F5** opens the next file you
 haven't ticked; **Shift+Alt+F5** goes to the previous file. The ticks are kept until the review
 ends.

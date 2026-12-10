@@ -6,7 +6,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { DiffOriginal, PATCH_COMMANDS } from "../shared/common";
-import { firstChangedLine, pathLabel, placeCursor, setRowLook } from "./file-rows";
+import { firstChangedLine, folderItem, makeFolderTree, nameOf, placeCursor, setRowLook } from "./file-rows";
 import { CallDiffCode } from "./saved-diffs";
 
 const VIEW_ID = "agentDiff.agentChanges";
@@ -23,11 +23,29 @@ interface AgentFile {
   isNewFile: boolean;
 }
 
+interface AgentFolder {
+  /** The folder's path as the panel shows it, with "/". */
+  folder: string;
+  name: string;
+}
+
+type AgentRow = AgentFile | AgentFolder;
+
+/**
+ * A file's folders and name in the panel: relative to the workspace. A file outside it gets its
+ * whole folder as one row, not one row for each folder from the drive's root.
+ */
+function partsOf(file: AgentFile): string[] {
+  const relative = vscode.workspace.asRelativePath(file.path);
+  return path.isAbsolute(relative) ? [path.dirname(relative).split(path.sep).join("/"), path.basename(relative)] : relative.split(/[\\/]/);
+}
+
 export class AgentChanges implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
-  private readonly treeChanged = new vscode.EventEmitter<AgentFile | undefined>();
+  private readonly treeChanged = new vscode.EventEmitter<AgentRow | undefined>();
   private files: AgentFile[] = [];
-  private tree?: vscode.TreeView<AgentFile>;
+  private rows: { top: AgentRow[]; childrenOf: Map<AgentFolder, AgentRow[]> } = { top: [], childrenOf: new Map() };
+  private tree?: vscode.TreeView<AgentRow>;
   private refreshTimer?: ReturnType<typeof setTimeout>;
 
   constructor(
@@ -72,20 +90,27 @@ export class AgentChanges implements vscode.Disposable {
     if (!Array.isArray(originals)) return;
     this.files = originals
       .filter((diff) => !diff.isReview && typeof diff.diffId === "string")
-      .map((diff) => ({ path: diff.path, diffId: diff.diffId!, original: diff.original, isNewFile: Boolean(diff.isNewFile) }))
-      .sort((a, b) => vscode.workspace.asRelativePath(a.path).localeCompare(vscode.workspace.asRelativePath(b.path)));
+      .map((diff) => ({ path: diff.path, diffId: diff.diffId!, original: diff.original, isNewFile: Boolean(diff.isNewFile) }));
+    this.rows = makeFolderTree<AgentFile, AgentFolder>(this.files, partsOf, (folder, name) => ({ folder, name }));
     void vscode.commands.executeCommand("setContext", HAS_CHANGES_CONTEXT, this.files.length > 0);
     if (this.tree) this.tree.description = this.files.length === 1 ? "1 file" : `${this.files.length} files`;
     this.treeChanged.fire(undefined);
   }
 
-  private makeTreeData(): vscode.TreeDataProvider<AgentFile> {
+  private makeTreeData(): vscode.TreeDataProvider<AgentRow> {
     return {
       onDidChangeTreeData: this.treeChanged.event,
-      getChildren: (file) => (file ? [] : this.files),
-      getTreeItem: (file) => {
+      getChildren: (row) => (!row ? this.rows.top : "folder" in row ? this.rows.childrenOf.get(row) ?? [] : []),
+      getTreeItem: (row) => {
+        if ("folder" in row) {
+          const item = folderItem(row.name, row.folder);
+          // The list is made again after each change; the ID keeps a folder open or closed.
+          item.id = `folder:${row.folder}`;
+          return item;
+        }
+        const file = row;
         const relative = vscode.workspace.asRelativePath(file.path);
-        const item = new vscode.TreeItem(pathLabel(relative));
+        const item = new vscode.TreeItem(nameOf(file.path));
         setRowLook(item, file.isNewFile ? "added" : "changed", file.path.split(path.sep).join("/"));
         item.tooltip = `${relative} (${file.isNewFile ? "new file" : "changed"})`;
         item.command = { command: "agentDiff.openAgentFile", title: "Open", arguments: [file] };

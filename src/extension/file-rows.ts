@@ -1,5 +1,5 @@
-// What the Review panel and the Agent Changes panel share: the icon and colour of each file row,
-// and opening a file at its first change.
+// What the Review panel and the Agent Changes panel share: the folder tree, the icon and colour
+// of each file row, and opening a file at its first change.
 import * as vscode from "vscode";
 
 export type RowKind = "added" | "changed" | "deleted" | "renamed";
@@ -36,15 +36,77 @@ export function setRowLook(item: vscode.TreeItem, kind: RowKind, rowPath: string
   item.resourceUri = vscode.Uri.from({ scheme: ROW_SCHEME, path: rowPath.startsWith("/") ? rowPath : `/${rowPath}`, query: kind });
 }
 
-/**
- * A row's text: the file's whole path (with "/"), the file name drawn in the highlight colour so
- * it stands out from its folders.
- */
-export function pathLabel(filePath: string): vscode.TreeItemLabel {
-  const label = filePath.split("\\").join("/");
-  const nameStart = label.lastIndexOf("/") + 1;
-  return { label, highlights: nameStart > 0 ? [[nameStart, label.length]] : [] };
+/** Files arranged in folders, as a panel shows them. */
+export interface FolderTree<Item, Folder> {
+  /** The rows at the top: folders, then files. */
+  top: (Item | Folder)[];
+  /** Each folder's rows: its folders, then its files. */
+  childrenOf: Map<Folder, (Item | Folder)[]>;
+  /** The folder each row is in. Rows at the top have none. */
+  parentOf: Map<Item | Folder, Folder>;
+  /** The files in the order the tree shows them, top to bottom. */
+  inOrder: Item[];
 }
+
+/**
+ * Puts files into a tree with one row per folder, folders first and then files, each sorted by
+ * name, as the Explorer shows them. `partsOf` gives a file's folders and, last, its name.
+ * `makeFolder` makes a folder's row from its path (its parts joined with "/") and its name.
+ */
+export function makeFolderTree<Item, Folder>(
+  items: Item[],
+  partsOf: (item: Item) => string[],
+  makeFolder: (folderPath: string, name: string) => Folder,
+): FolderTree<Item, Folder> {
+  interface Draft {
+    folders: Map<string, Draft>;
+    files: { item: Item; name: string }[];
+    row?: Folder;
+  }
+  const root: Draft = { folders: new Map(), files: [] };
+  for (const item of items) {
+    const parts = partsOf(item).filter((part) => part !== "");
+    let draft = root;
+    for (let i = 0; i < parts.length - 1; i++) {
+      let next = draft.folders.get(parts[i]);
+      if (!next) {
+        next = { folders: new Map(), files: [], row: makeFolder(parts.slice(0, i + 1).join("/"), parts[i]) };
+        draft.folders.set(parts[i], next);
+      }
+      draft = next;
+    }
+    draft.files.push({ item, name: parts[parts.length - 1] ?? "" });
+  }
+  const tree: FolderTree<Item, Folder> = { top: [], childrenOf: new Map(), parentOf: new Map(), inOrder: [] };
+  const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+  const fill = (draft: Draft): (Item | Folder)[] => {
+    const rows: (Item | Folder)[] = [];
+    for (const name of [...draft.folders.keys()].sort(byName)) {
+      const folder = draft.folders.get(name)!;
+      rows.push(folder.row!);
+      tree.childrenOf.set(folder.row!, fill(folder));
+    }
+    for (const file of [...draft.files].sort((a, b) => byName(a.name, b.name))) {
+      rows.push(file.item);
+      tree.inOrder.push(file.item);
+    }
+    if (draft.row) for (const row of rows) tree.parentOf.set(row, draft.row);
+    return rows;
+  };
+  tree.top = fill(root);
+  return tree;
+}
+
+/** A folder's row: its name with a folder icon, open at the start. */
+export function folderItem(name: string, folderPath: string): vscode.TreeItem {
+  const item = new vscode.TreeItem(name, vscode.TreeItemCollapsibleState.Expanded);
+  item.iconPath = new vscode.ThemeIcon("folder");
+  item.tooltip = folderPath;
+  return item;
+}
+
+/** The last part of a path, with "/" or "\\" between folders. */
+export const nameOf = (filePath: string) => filePath.split(/[\\/]/).pop() ?? filePath;
 
 /** The first line (from 0) where the editor's text differs from `before`. `null`: there was no file. */
 export function firstChangedLine(before: string | null, document: vscode.TextDocument): number {
