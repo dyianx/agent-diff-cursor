@@ -14,6 +14,17 @@ It can also show a whole branch as inline diffs, to review it like a pull reques
 
 The npm package is `agent-diff-cursor`; the command it installs is `agent-diff`.
 
+It has three parts, and each needs the other two:
+
+1. **A command-line tool**, `agent-diff`. You and your agents run it: `snapshot`, `show`,
+   `compare` and the others.
+2. **A Cursor extension**, `local.agent-diff`. `agent-diff install` installs it from the npm
+   package (it is not in the marketplace). It holds the diff code, loads it into each Cursor
+   window, and answers the command-line tool.
+3. **A small patch** to one of Cursor's files (about ten lines). Extensions normally can't reach
+   Cursor's inline diff code; the patch lets this extension load its diff code there. That's
+   why the diffs look and work exactly like Cursor's own.
+
 This is an independent tool. It is not made by, or affiliated with, Cursor or Anysphere. It works
 by patching one of Cursor's files, which Cursor does not support. Read
 [What it changes on your computer](#what-it-changes-on-your-computer) before you install it.
