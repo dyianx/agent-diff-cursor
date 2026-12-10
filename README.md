@@ -32,7 +32,7 @@ by patching one of Cursor's files, which Cursor does not support. Read
 
 ## Requirements
 
-- Cursor. Tested with Cursor 3.29 and 3.32 on Windows. The code has paths for macOS and Linux,
+- Cursor. Tested with Cursor 3.29 to 3.34 on Windows. The code has paths for macOS and Linux,
   but they are not tested yet.
 - Node.js 18 or newer.
 - git, for changes made by shell commands and for reviewing branches.
@@ -131,11 +131,10 @@ first one, so the hunks cover all the edits. Hunks you already kept stay kept.
 **The Agent Changes panel.** While some agent edit waits for Keep or Undo, the Explorer shows an
 **Agent Changes** panel that lists those files: a green plus for a file the agent created, a light
 blue pencil for a changed one, each by its whole path with the file name picked out. Click a
-file to open it at its first change. The panel has no Keep
-or Undo of its own, on purpose: there is no one button that keeps every change at once. Keep or
-undo each change, or the whole file, in the file itself, with Cursor's buttons. The panel hides
-once every edit is kept or undone. Cursor's own agent edits are not listed; they stay in Cursor's
-chat.
+file to open it at its first change. The panel has no Keep or Undo of its own, on purpose: there
+is no one button that keeps every change at once. Keep or undo each change, or the whole file, in
+the file itself, with Cursor's buttons. The panel hides once every edit is kept or undone.
+Cursor's own agent edits are not listed; they stay in Cursor's chat.
 
 Diffs still waiting for review come back after a window reload or after you close and start
 Cursor again, in the window that showed them. A file that changed meanwhile (another branch, a
@@ -220,10 +219,9 @@ a **Viewed** tick, like a pull request page. An icon and colour show what happen
 green plus for added, a light blue pencil for changed, a red bin for deleted, and a purple arrow for
 renamed (with the old name beside it). Each file shows its whole path, `app/icons/help.svg`,
 with the file name in the highlight colour so it stands out. Opening a file puts the cursor on its
-first change. The
-status bar shows
-`feature 2/5 viewed`. **Alt+F5** opens the next file you haven't ticked; **Shift+Alt+F5** goes to
-the previous file. The ticks are kept until the review ends.
+first change. The status bar shows `feature 2/5 viewed`. **Alt+F5** opens the next file you
+haven't ticked; **Shift+Alt+F5** goes to the previous file. The ticks are kept until the review
+ends.
 
 **Several repositories at once.** Run it in a folder that holds several repositories (a
 "metarepo"), and every repository that has a branch named `feature` joins the review; the others
@@ -377,7 +375,9 @@ Clean-up:
   if it was never shown).
 - Request and answer files are deleted once answered.
 - A review's folder is deleted when you end the review. A `--worktree` copy whose window you
-  closed yourself is deleted on the next `compare`.
+  closed yourself stays until you end its review, run `agent-diff cleanup`, or run the next
+  `compare`; the last two keep it if you changed files in it. When Cursor starts, a notice
+  tells about each such copy.
 
 ### How the pieces talk to each other
 
@@ -454,7 +454,7 @@ npm uninstall -g agent-diff-cursor
 
 ## Limits
 
-- Cursor only. Tested with Cursor 3.29 and 3.32 on Windows. The patch looks for two of Cursor's
+- Cursor only. Tested with Cursor 3.29 to 3.34 on Windows. The patch looks for two of Cursor's
   internal names and stops with a clear message if a Cursor version changed them. The diff code
   checks the rest when a window starts.
 - Patching Cursor's files is not supported by Cursor.

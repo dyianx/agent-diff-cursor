@@ -160,7 +160,7 @@ const COMMANDS: CommandHelp[] = [
     usage: ["agent-diff install [--cursor <folder>] [--extensions-dir <folder>] [--skip-extension] [--agents <list>] [--scope global|project]"],
     about: [
       "Close Cursor completely first. Then it asks which agents should show their edits in Cursor, and whether for all projects or only the current folder (unless --agents answers that). Start Cursor again and run \"agent-diff status\" to check it worked.",
-      "Every Cursor update removes the patch. Cursor then offers a \"Re-apply patch\" button; or close Cursor and run install again.",
+      "Every Cursor update removes the patch. Cursor then offers a \"Re-apply Patch\" button; or close Cursor and run install again.",
     ],
     options: [
       CURSOR,
