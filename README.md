@@ -313,25 +313,25 @@ Everything the tool writes, and where:
 |---|---|---|
 | A small loader (about ten lines) added to the end of Cursor's `workbench.desktop.main.js` | Cursor's install folder, under `resources/app/out/vs/workbench/` | Cursor has no public way to add inline diffs. The loader finds two of Cursor's internal names and loads the diff code from the extension. |
 | The checksum of that file in Cursor's `product.json` | Cursor's install folder, under `resources/app/` | Without it, Cursor reports a corrupt install. |
-| Copies of both files as they were before | `backups/<Cursor version>-<commit>/` in the data folder | So the originals can always be put back. |
+| Copies of both files as they were before | `%LOCALAPPDATA%\agent-diff\backups\<Cursor version>-<commit>\` | So the originals can always be put back. |
 | The extension `local.agent-diff` | Cursor's extensions folder | It holds the diff code, loads it into each window, and answers the command line. |
-| Hooks or a plugin for each agent you chose | See [Configure](#configure) | So the agent runs `snapshot` and `show`. The old settings file is copied to `backups/agent-settings/` in the data folder first. |
+| Hooks or a plugin for each agent you chose | See [Configure](#configure) | So the agent runs `snapshot` and `show`. The old settings file is copied to `%LOCALAPPDATA%\agent-diff\backups\agent-settings\` first. |
 | For a one-project setup: one line in the repository's `.git/info/exclude` | Your project's `.git` folder | So git ignores the settings file or plugin it added. This file is local and never committed. |
-| Snapshots of files before an agent edits them | `snapshots/` in the data folder | The "before" text of each diff. |
-| A list of changed files before each shell command | `command-runs/` in the data folder | To find out what the command changed. |
-| One folder per open Cursor window, with request and answer files | `windows/` in the data folder | How the command line talks to Cursor windows. |
-| One folder per branch review: which files changed, the branch each repository was on, the Viewed ticks | `compares/` in the data folder | Until the review ends. |
-| With `--worktree`: copies of your repositories (git worktrees) | `compares/` in the data folder | Until the review ends. |
+| Snapshots of files before an agent edits them | `%LOCALAPPDATA%\agent-diff\snapshots\` | The "before" text of each diff. |
+| A list of changed files before each shell command | `%LOCALAPPDATA%\agent-diff\command-runs\` | To find out what the command changed. |
+| One folder per open Cursor window, with request and answer files | `%LOCALAPPDATA%\agent-diff\windows\` | How the command line talks to Cursor windows. |
+| One folder per branch review: which files changed, the branch each repository was on, the Viewed ticks | `%LOCALAPPDATA%\agent-diff\compares\` | Until the review ends. |
+| With `--worktree`: copies of your repositories (git worktrees) | `%LOCALAPPDATA%\agent-diff\compares\` | Until the review ends. |
 
-The data folder is `%LOCALAPPDATA%\agent-diff` on Windows,
-`~/Library/Application Support/agent-diff` on macOS, and `~/.local/state/agent-diff` on Linux.
-Only your user can open it. Set `AGENT_DIFF_HOME` to use another folder.
+These paths are for Windows. On macOS `%LOCALAPPDATA%\agent-diff` is
+`~/Library/Application Support/agent-diff`, and on Linux `~/.local/state/agent-diff`.
+Only your user can open this folder. Set `AGENT_DIFF_HOME` to use another one.
 
 What it does not do:
 
 - It opens no network port and sends nothing over the network.
 - It writes nothing into your project's files, apart from the agent settings above when you
-  choose a one-project setup. Review copies live in the data folder.
+  choose a one-project setup. Review copies live in `%LOCALAPPDATA%\agent-diff\compares\`.
 - It does not change your branches, except for `compare` without `--worktree`, or with
   `--worktree <name>`: that switches your checkout (or that worktree) to the reviewed branch or
   commit (never with uncommitted changes), may make a local branch for a remote one, and
@@ -418,7 +418,7 @@ Then remove the command:
 npm uninstall -g agent-diff-cursor
 ```
 
-The data folder (snapshots and backups) stays. Delete it by hand if you don't need it.
+`%LOCALAPPDATA%\agent-diff` (snapshots and backups) stays. Delete it by hand if you don't need it.
 
 ## Limits
 
