@@ -32,6 +32,7 @@ import {
 } from "../shared/compares";
 import { readTextOrSkipReason } from "../shared/snapshots";
 import { firstChangedLine, pathLabel, placeCursor, setRowLook } from "./file-rows";
+import { showBriefly } from "./notices";
 import { CallDiffCode } from "./saved-diffs";
 
 /**
@@ -378,7 +379,7 @@ export class Review {
     if (this.isStopped) return;
     this.log.appendLine(`The review of ${this.compare.source} was already ended.`);
     await this.stop();
-    void vscode.window.showInformationMessage(`Agent Diff: the review of ${this.compare.source} was already ended.`);
+    showBriefly(`The review of ${this.compare.source} was already ended.`);
   }
 
   /** End Review: switch the branches back (in place), or close the window and delete the copy. */
@@ -437,12 +438,12 @@ export class Review {
         const [only] = ending;
         if (ending.length === 0) {
           this.log.appendLine(`Review of ${this.compare.source} ended. Nothing was switched.`);
-          void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended.`);
+          showBriefly(`Review of ${this.compare.source} ended.`);
         } else {
           this.log.appendLine(`Review of ${this.compare.source} ended. Switched back:`);
           for (const line of back) this.log.appendLine(line);
           if (ending.length === 1) {
-            void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended. Switched ${only.name} back to ${only.previousHead!.name}.`);
+            showBriefly(`Review of ${this.compare.source} ended. Switched ${only.name} back to ${only.previousHead!.name}.`);
           } else {
             void vscode.window.showInformationMessage(`Agent Diff: review of ${this.compare.source} ended. Switched ${ending.length} repositories back.`, "Show Branches")
               .then((answer) => { if (answer) this.log.show(true); });
@@ -519,7 +520,7 @@ export class Review {
       } else {
         const back = repo.previousHead ? ` Switched it back to ${repo.previousHead.name}.` : "";
         this.log.appendLine(`Review of ${this.compare.source} ended in ${repo.name}.${back}`);
-        void vscode.window.showInformationMessage(`Agent Diff: review of ${repo.name} ended.${back}`);
+        showBriefly(`Review of ${repo.name} ended.${back}`);
       }
       return;
     }
@@ -547,7 +548,7 @@ export class Review {
       this.log.appendLine(`warning: ${problem}`);
       void vscode.window.showWarningMessage(`Agent Diff: the review of ${repo.name} ended, but ${problem}. It is deleted when the whole review ends.`);
     } else {
-      void vscode.window.showInformationMessage(`Agent Diff: review of ${repo.name} ended. Its copy is deleted.`);
+      showBriefly(`Review of ${repo.name} ended. Its copy is deleted.`);
     }
   }
 

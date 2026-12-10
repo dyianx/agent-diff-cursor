@@ -38,6 +38,7 @@ import { findCursorApp, installPatch, readPatchState } from "../cli/patcher";
 import { listWindows } from "../cli/windows";
 import { AgentChanges } from "./agent-changes";
 import { registerRowColours } from "./file-rows";
+import { showBriefly } from "./notices";
 import { Review, closeReviewWindow, findUnsavedInReview, revertDocuments } from "./review";
 import { SavedDiffs, getWindowKey } from "./saved-diffs";
 
@@ -155,7 +156,7 @@ async function offerLeftCopy(folder: string, compare: Compare): Promise<void> {
   }
   if (answer !== "End Review") return;
   if (listWindows().some((window) => window.folders.some((open) => isInside(latest.root, open)))) {
-    void vscode.window.showInformationMessage(`Agent Diff: the review of ${latest.source} is open in a window now. End it there.`);
+    showBriefly(`The review of ${latest.source} is open in a window now. End it there.`);
     return;
   }
   const edits = listReviewEdits(latest);
@@ -172,7 +173,7 @@ async function offerLeftCopy(folder: string, compare: Compare): Promise<void> {
     log.appendLine(`warning: ${problem}`);
     void vscode.window.showWarningMessage(`Agent Diff: the review of ${latest.source} ended, but ${problem}. "agent-diff cleanup" tries again.`);
   } else {
-    void vscode.window.showInformationMessage(`Agent Diff: review of ${latest.source} ended. Its copy is deleted.`);
+    showBriefly(`Review of ${latest.source} ended. Its copy is deleted.`);
   }
 }
 
