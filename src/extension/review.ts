@@ -57,7 +57,7 @@ const ROW_SCHEME = "agent-diff-review-row";
 const KIND_LOOKS = {
   added: { icon: "add", color: "agentDiff.addedFile" },
   changed: { icon: "edit", color: "agentDiff.changedFile" },
-  deleted: { icon: "remove", color: "agentDiff.deletedFile" },
+  deleted: { icon: "trash", color: "agentDiff.deletedFile" },
   renamed: { icon: "arrow-right", color: "agentDiff.renamedFile" },
 } as const;
 

@@ -204,9 +204,10 @@ If an agent edits a file of the review, its edit shows as a normal agent diff, w
 Undo. Once you keep or undo it, the review's diff comes back.
 
 **The Review panel.** The Explorer gets a **Review** panel that lists the changed files, each with
-a **Viewed** tick, like a pull request page. An icon and colour show what happened to each file:
-green added, light blue changed, red deleted, purple renamed (with the old name beside it). Opening
-a file puts the cursor on its first change. The status bar shows
+a **Viewed** tick, like a pull request page. An icon and colour show what happened to each file: a
+green plus for added, a light blue pencil for changed, a red bin for deleted, and a purple arrow for
+renamed (with the old name beside it). Opening a file puts the cursor on its first change. The
+status bar shows
 `feature 2/5 viewed`. **Alt+F5** opens the next file you haven't ticked; **Shift+Alt+F5** goes to
 the previous file. The ticks are kept until the review ends.
 
