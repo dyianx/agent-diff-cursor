@@ -150,7 +150,7 @@ const COMMANDS: CommandHelp[] = [
       CURSOR,
       ["--extensions-dir <folder>", "Cursor's extensions folder, when it uses another one."],
       ["--skip-extension", "Only patch Cursor; don't install the extension."],
-      ["--agents <list>", "Set up these agents without asking: claude, opencode, claude,opencode or none."],
+      ["--agents <list>", "claude, opencode or none, joined by commas."],
       ["--scope global|project", "global: for all projects (default). project: only the current folder."],
     ],
     examples: [
@@ -170,7 +170,7 @@ const COMMANDS: CommandHelp[] = [
       "Adds the hooks that run \"snapshot\" and \"show\" around each edit. Use it to change your choice later, or to set up another project. Cursor can stay open. Without --agents it asks.",
     ],
     options: [
-      ["--agents <list>", "Set up these agents without asking: claude, opencode, claude,opencode or none."],
+      ["--agents <list>", "claude, opencode or none, joined by commas."],
       ["--scope global|project", "global: for all projects (default). project: only the current folder."],
     ],
     examples: [["agent-diff setup"], ["agent-diff setup --agents claude"], ["agent-diff setup --agents opencode --scope project"]],
