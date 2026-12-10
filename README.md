@@ -8,6 +8,9 @@ that can run a command.
 It uses Cursor's own inline diff code, so the buttons, keyboard shortcuts (Ctrl+N, Ctrl+Shift+Y,
 Ctrl+Enter), Ctrl+Z and "Review next file" all work as they do for Cursor's agent.
 
+It can also show a whole branch as inline diffs, to review it like a pull request (see
+[Reviewing a branch](#reviewing-a-branch)).
+
 The npm package is `agent-diff-cursor`; the command it installs is `agent-diff`.
 
 This is an independent tool. It is not made by, or affiliated with, Cursor or Anysphere.
@@ -67,10 +70,13 @@ Options:
 - `--extensions-dir <folder>` if Cursor uses a different extensions folder.
 - `--skip-extension` to only patch Cursor.
 
-**After every Cursor update, run `install` again.** An update replaces the patched file.
+**After every Cursor update, the patch has to be applied again.** An update replaces the
+patched file. When Cursor starts without the patch, the extension shows a warning with a
+**Re-apply Patch** button. It patches Cursor and then offers **Quit Cursor**: start Cursor again
+to load the patch. (Only a full restart works. After a window reload Cursor would still check the
+old file and report a corrupt install.) You can also close Cursor and run `install` again.
 `status` tells you when the patch is missing.
 
-If Cursor starts without the patch, the extension shows a warning that says to run `install`.
 If a Cursor update renamed something the diff code uses, the extension says what is missing,
 and `status` prints it too.
 
@@ -87,8 +93,10 @@ and the agents' hooks for all projects and for the current folder.
 | `snapshot <file>...` | Save the files as they are now. Run before editing. A missing file counts as a new file. |
 | `show <file>... [--open]` | Show the changes since the snapshot in Cursor. `--open` also opens the file in a tab without taking focus. |
 | `clear [<file>...]` | Stop showing this tool's diffs and forget the snapshots. No file means all of them. |
-| `list` | List the inline diffs in each open Cursor window, marked "this tool" or "Cursor". |
-| `status` | Show whether Cursor is patched and which windows are reachable. |
+| `list` | List the inline diffs in each open Cursor window, marked "this tool", "review" or "Cursor". |
+| `status` | Show whether Cursor is patched, which windows are reachable, and the open branch reviews. |
+| `compare --source <ref> --destination <ref>` | Review a branch as inline diffs in a new window. See below. |
+| `compare --end [--force]` | End the open branch reviews. |
 
 `snapshot`, `show` and `clear` never fail the agent. Problems are printed as warnings and the
 exit code is 0. Add `--quiet` to print only warnings.
@@ -161,6 +169,39 @@ other command.
 Several edits in a row are fine. If a file still has a diff on screen, a new `snapshot` keeps the
 first one, so the hunks cover all the edits. Hunks you already kept stay kept.
 
+## Reviewing a branch
+
+```powershell
+agent-diff compare --source feature --destination main
+```
+
+Run it inside the repository. It shows what merging `feature` into `main` would change, the way
+a pull request does:
+
+1. Git merges the two in memory (`git merge-tree`). Your checkout and your branches are not
+   touched. If the merge has conflicts, it stops and lists the files; fix them first (for
+   example, merge `main` into `feature`), then compare again.
+2. It makes a copy of the repository with the merge result in it (a git worktree, in the tool's
+   data folder, never in your project), and opens it in a new Cursor window.
+3. Each changed file shows red and green lines against `main`. There are no Keep / Undo
+   buttons: it is for reading. Added files are all green; deleted files open as all red lines.
+
+In the review window:
+
+- The status bar shows `feature → main (3)`. Click it, or run **Agent Diff: Review Files**, to
+  pick a file. **Alt+F5** and **Shift+Alt+F5** go to the next and previous changed file.
+- **Agent Diff: End Review** (also in that list) closes the window and deletes the copy. If you
+  changed files in it, it asks first.
+
+From the command line, `agent-diff compare --end` does the same for every open review. It keeps a
+review you changed files in, unless you add `--force`.
+
+If you close a review window yourself, its copy stays until the next `compare`, which deletes it
+(unless you changed files in it).
+
+Any git name works for `--source` and `--destination`: a branch, a tag, a commit, or a remote
+branch such as `origin/main`. It doesn't fetch; run `git fetch` first if you need the latest.
+
 ## How it behaves
 
 Compared step by step with Cursor 3.29's own agent in a test copy of Cursor:
@@ -177,7 +218,7 @@ Compared step by step with Cursor 3.29's own agent in a test copy of Cursor:
 | Ctrl+Z after **Undo** or **Undo File** | The text comes back, but not as hunks | Same |
 | Typing outside the hunks | Counts as kept, no new hunk | Same |
 | A second edit to the same file | Merges into the hunks on screen | Same |
-| Window reload | Hunks come back | Hunks are lost. Run `show` again to bring them back. |
+| Window reload, or closing and starting Cursor | Hunks come back | Same: the hunks still waiting for review come back. Hunks you kept stay kept. |
 | Cursor's agent window ("Agents" view) | No inline diffs | Same |
 
 Cursor's own chat panel ("1 File · Undo · Keep · Review") only lists Cursor's agent edits, so
@@ -185,6 +226,8 @@ this tool's diffs do not appear there.
 
 ## Limits
 
+- A branch review shows the merge result only. You can't comment on lines or post to GitHub or
+  Bitbucket yet.
 - Cursor only. Tested with Cursor 3.29 and 3.32 on Windows. The patch looks for two of
   Cursor's internal names and stops with a clear message if a Cursor version changed them.
   The diff code checks the rest when a window starts.
@@ -193,7 +236,9 @@ this tool's diffs do not appear there.
 - Snapshots are kept in `%LOCALAPPDATA%\agent-diff\snapshots` (macOS:
   `~/Library/Application Support/agent-diff`, Linux: `~/.local/state/agent-diff`). Only your user
   can open this folder.
-  They are deleted after `show` finds no changes, after `clear`, or after 7 days.
+  A snapshot is deleted when its file has no hunks left, after `clear`, or after 30 days (7 days
+  if it was never shown).
+  Branch reviews are kept in `compares\` in the same folder until they are ended.
   The requests the command line sends to Cursor windows go in the same folder
   (`windows\<window id>\`), never in your project, and are deleted once answered.
   Set `AGENT_DIFF_HOME` to use another folder.

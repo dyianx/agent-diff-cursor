@@ -2,4 +2,5 @@
 !package.json
 !README.md
 !dist/extension.js
+!dist/end-review.js
 !dist/agent-diff-renderer.js

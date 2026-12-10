@@ -3,9 +3,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { DiffInfo, PATCH_VERSION, ShowResult, WindowStatus, getWindowsFolder, toComparablePath } from "../shared/common";
 import { Scope, askAboutAgents, parseAgentNames, removeAgentSetup, setUpAgents } from "./agent-setup";
+import { describeReviews, endCompares, removeLeftoverReviews, startCompare } from "./compare";
 import { findFilesChangedByCommand, rememberFilesBeforeCommand } from "./git-changes";
 import { findCursorApp, findCursorWarnings, installExtension, installPatch, readPatchState, uninstallExtension, uninstallPatch } from "./patcher";
-import { deleteAllSnapshots, deleteOldSnapshots, deleteSnapshot, readFileForSnapshot, readSnapshot, saveSnapshot } from "./snapshots";
+import { deleteAllSnapshots, deleteOldSnapshots, deleteSnapshot, readFileForSnapshot, readSnapshot, saveSnapshot } from "../shared/snapshots";
 import { callWindow, findWindowForFile, listWindows } from "./windows";
 
 const HELP = `agent-diff: show any agent's edits as Cursor inline diffs (Keep / Undo).
@@ -15,6 +16,15 @@ For agents:
   agent-diff show <file>... [--open]   Run after editing: show the changes in Cursor
   agent-diff clear [<file>...]         Stop showing diffs and forget snapshots (all when no file)
   agent-diff list                      List the inline diffs in open Cursor windows
+
+Reviewing branches:
+  agent-diff compare --source <branch> --destination <branch>
+      Review a branch like a pull request: git merges the source into the destination (without
+      touching your checkout), and a new Cursor window shows every file the merge changes as
+      inline diffs against the destination. Stops if the merge has conflicts.
+  agent-diff compare --end [--force]
+      End the open reviews: close their windows and delete them. --force also deletes
+      changes you made in a review window.
 
 Setup:
   agent-diff install [--cursor <folder>] [--extensions-dir <folder>] [--skip-extension]
@@ -45,12 +55,16 @@ interface Options {
   skipExtension: boolean;
   agents?: string;
   scope?: Scope;
+  source?: string;
+  destination?: string;
+  end: boolean;
+  force: boolean;
   cursorFolder?: string;
   extensionsFolder?: string;
 }
 
 function parseArguments(args: string[]): Options {
-  const options: Options = { files: [], open: false, quiet: false, readStdin: false, useGit: false, skipExtension: false };
+  const options: Options = { files: [], open: false, quiet: false, readStdin: false, useGit: false, skipExtension: false, end: false, force: false };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     const takeValue = () => {
@@ -66,6 +80,10 @@ function parseArguments(args: string[]): Options {
     else if (arg === "--cursor") options.cursorFolder = takeValue();
     else if (arg === "--extensions-dir") options.extensionsFolder = takeValue();
     else if (arg === "--agents") options.agents = takeValue();
+    else if (arg === "--source") options.source = takeValue();
+    else if (arg === "--destination") options.destination = takeValue();
+    else if (arg === "--end") options.end = true;
+    else if (arg === "--force") options.force = true;
     else if (arg === "--scope") {
       const scope = takeValue();
       if (scope !== "global" && scope !== "project") throw new UsageError("--scope must be global or project.");
@@ -241,7 +259,7 @@ async function listDiffs(): Promise<void> {
     try {
       const diffs = await callWindow<DiffInfo[]>(window, "list");
       if (diffs.length === 0) console.log("  no inline diffs");
-      for (const diff of diffs) console.log(`  ${diff.isOurs ? "this tool" : "Cursor   "}  ${diff.path}`);
+      for (const diff of diffs) console.log(`  ${diff.isReview ? "review   " : diff.isOurs ? "this tool" : "Cursor   "}  ${diff.path}`);
     } catch (error) {
       console.log(`  ${errorMessage(error)}`);
     }
@@ -273,6 +291,8 @@ async function printStatus(options: Options): Promise<void> {
       console.log(`  ${window.folders.join(", ")}: not answering (${errorMessage(error)})`);
     }
   }
+  const reviews = describeReviews();
+  if (reviews.length > 0) console.log(["Branch reviews:", ...reviews].join("\n"));
 }
 
 /** Sets up the agents' hooks: from --agents and --scope, or by asking. */
@@ -306,7 +326,8 @@ function printNextSteps(): void {
 Next steps:
   1. Restart Cursor (close every window).
   2. Run "agent-diff status" to check that it works.
-After every Cursor update, close Cursor and run "agent-diff install" again.`);
+Every Cursor update removes the patch. Cursor then shows a "Re-apply patch" button; or close
+Cursor and run "agent-diff install" again.`);
 }
 
 async function main(): Promise<number> {
@@ -345,6 +366,15 @@ async function main(): Promise<number> {
     case "status":
       await printStatus(options);
       return 0;
+    case "compare": {
+      if (options.end) {
+        for (const line of await endCompares(options.force)) console.log(line);
+        return 0;
+      }
+      if (!options.source || !options.destination) throw new UsageError("compare needs --source <branch> and --destination <branch>, or --end.");
+      for (const line of await startCompare(options.source, options.destination, () => findCursorApp(options.cursorFolder))) console.log(line);
+      return 0;
+    }
     case "install": {
       const app = findCursorApp(options.cursorFolder);
       for (const line of installPatch(app)) console.log(line);
@@ -361,6 +391,7 @@ async function main(): Promise<number> {
       for (const line of uninstallPatch(app)) console.log(line);
       if (!options.skipExtension) for (const line of uninstallExtension(app, options.extensionsFolder)) console.log(line);
       for (const line of removeAgentSetup(process.cwd())) console.log(line);
+      for (const line of removeLeftoverReviews()) console.log(line);
       // Folders of open windows come back when Cursor starts with the extension again.
       fs.rmSync(getWindowsFolder(), { recursive: true, force: true });
       return 0;

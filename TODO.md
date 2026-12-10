@@ -2,18 +2,10 @@
 
 The goal: every change an agent makes shows in Cursor as a diff you can keep or undo.
 
-## Keep the hunks when Cursor closes
+## Comments on branch reviews
 
-Today the hunks live only in the open Cursor window. Close Cursor and they are gone, while the
-files on disk still hold the agent's changes.
-
-- When Cursor starts, the extension goes through the saved snapshots
-  (`%LOCALAPPDATA%\agent-diff\snapshots`). For each file in the open folders that still differs
-  from its snapshot, it shows the hunks again.
-- When you keep or undo part of a file, save the new "before" text as its snapshot, so a restart
-  doesn't bring back hunks you already reviewed. When a file has no hunks left, delete its
-  snapshot.
-- Snapshots are deleted after a day. Keep the ones whose hunks still wait for review.
+- An "Add comment to this line" action in a review window.
+- Post the comments to the pull request on GitHub or Bitbucket, through their APIs.
 
 ## Changes that don't show yet
 

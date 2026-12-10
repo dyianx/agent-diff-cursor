@@ -20,11 +20,16 @@ type Disposable = { dispose(): void };
 interface WindowState {
   /** IDs of diffs this tool made. Kept across loads, so older diffs stay "ours". */
   ourDiffs?: Set<string>;
+  /** IDs of the branch review diffs among them. */
+  reviewDiffs?: Set<string>;
   /** Commands and listeners added by the last load. */
   disposables?: Disposable[];
   /** The code all inline diff handlers share, and its processOverlapEdit before this tool wrapped it. */
   editHandlerPrototype?: any;
   originalProcessOverlapEdit?: (...args: any[]) => any;
+  /** Set in a branch review window: new editors get no Keep / Undo buttons. Lives as long as the window. */
+  isReviewWindow?: boolean;
+  reviewEditorListener?: Disposable;
 }
 
 interface LoaderNames {
@@ -45,6 +50,7 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   const disposables: Disposable[] = [];
   state.disposables = disposables;
   const ourDiffs = (state.ourDiffs ??= new Set());
+  const reviewDiffs = (state.reviewDiffs ??= new Set());
 
   // Asking again for the same ID returns the same key Cursor uses for that service.
   const services = {
@@ -53,6 +59,9 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
     textModels: createDecorator("textModelService"),
     files: createDecorator("fileService"),
     editors: createDecorator("editorService"),
+    codeEditors: createDecorator("codeEditorService"),
+    commands: createDecorator("commandService"),
+    nativeHost: createDecorator("nativeHostService"),
   };
   // The instantiation service gives a fresh accessor on each call, so services can be fetched
   // anywhere, also after an await. (A command's own accessor stops working at its first await.)
@@ -69,8 +78,28 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   // Only the oldest are dropped, so the list can't grow forever.
   const rememberOurDiff = (diffId: string) => {
     ourDiffs.add(diffId);
-    while (ourDiffs.size > 1000) ourDiffs.delete(ourDiffs.values().next().value!);
+    while (ourDiffs.size > 1000) {
+      const oldest = ourDiffs.values().next().value!;
+      ourDiffs.delete(oldest);
+      reviewDiffs.delete(oldest);
+    }
   };
+
+  // Tell the extension when diffs change (a new diff, Keep, Undo), so it saves the snapshots of
+  // the diffs still waiting. Grouped, since one Keep File changes many things at once.
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const tellExtensionSoon = () => {
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      try {
+        // The extension may not have registered the command yet; its own regular check covers that.
+        Promise.resolve(getService("commands").executeCommand("agentDiff.diffsChanged")).catch(() => {});
+      } catch {
+        // Same.
+      }
+    }, 300);
+  };
+  disposables.push({ dispose: () => clearTimeout(noticeTimer) });
 
   // What Cursor does when Undo finishes one of its own agent's diffs, done for ours.
   // Undo on a single hunk only changes the editor. Once Undo leaves no hunks (Undo File, or
@@ -187,9 +216,17 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
   } catch (error) {
     console.error("[agent-diff] could not listen for Undo:", error);
   }
+  try {
+    disposables.push(getService("inlineDiffs").onDidChangeDiffInfos(tellExtensionSoon));
+  } catch (error) {
+    console.error("[agent-diff] could not listen for diff changes:", error);
+  }
   if (state.editHandlerPrototype) changeEditHandling(state.editHandlerPrototype);
 
-  disposables.push(commandsRegistry.registerCommand("_agentDiff.show", async (_accessor: any, uri: any, originalText: string | null) => {
+  // options.review: a branch review diff. It gets its own source, so Cursor's file bar (Keep File /
+  // Undo File) and its "accept all" commands leave it out.
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.show", async (_accessor: any, uri: any, originalText: string | null, options?: { review?: boolean }) => {
+    const isReview = Boolean(options && options.review);
     const inlineDiffs = getService("inlineDiffs");
     const textFiles = getService("textFiles");
     const textModels = getService("textModels");
@@ -222,13 +259,14 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
         prompt: "<agent-diff>",
         attachedToPromptBar: false,
         // Cursor's file bar and "next diff file" commands only list diffs with this source.
-        source: "speculative-full-file",
+        source: isReview ? "agent-diff-review" : "speculative-full-file",
         createdAt: Date.now(),
         hideDeletionViewZones: false,
         hideDecorations: false,
       }, undefined, false);
       if (!handler) return { diffId: null, changed: true };
       rememberOurDiff(handler.id);
+      if (isReview) reviewDiffs.add(handler.id);
       changeEditHandling(Object.getPrototypeOf(handler));
       return { diffId: handler.id, changed: true };
     } finally {
@@ -254,7 +292,48 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
       path: diff.uri.fsPath,
       diffId: diff.diffId,
       isOurs: ourDiffs.has(diff.diffId),
+      isReview: reviewDiffs.has(diff.diffId),
     }));
+  }));
+
+  // The text from before of each agent diff this tool shows. It changes as hunks are kept, and
+  // as the user types outside the hunks. Review diffs are left out: git keeps theirs.
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.originals", () => {
+    const inlineDiffs = getService("inlineDiffs");
+    const originals: { path: string; original: string }[] = [];
+    for (const diff of inlineDiffs.diffInfos) {
+      if (!ourDiffs.has(diff.diffId) || reviewDiffs.has(diff.diffId)) continue;
+      const handler = inlineDiffs.getHandlerByDiffId(diff.diffId);
+      if (!handler) continue;
+      originals.push({ path: diff.uri.fsPath, original: handler.inlineDiff.originalTextLines.join("\n") });
+    }
+    return originals;
+  }));
+
+  // Ending a review closes its window. Cursor's "Close Window" command can ask "Are you sure?"
+  // first, which the user already answered by choosing End Review.
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.closeWindow", () => getService("nativeHost").closeWindow()));
+
+  // For a branch review window: no Keep / Undo buttons on the hunks, in every editor, also the
+  // ones opened later. Cursor turns them off the same way in its own read-only diff views.
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.reviewMode", () => {
+    const codeEditors = getService("codeEditors");
+    const hideButtons = (editor: any) => {
+      const controller = editor && editor.getContribution && editor.getContribution("editor.contrib.inlineDiffController");
+      if (controller && typeof controller.setShowPartialAcceptRejectWidgets === "function") controller.setShowPartialAcceptRejectWidgets(false);
+    };
+    if (typeof codeEditors.listCodeEditors !== "function") throw new Error("Cursor's editor list changed; the review can't hide the Keep / Undo buttons.");
+    const someEditor = codeEditors.listCodeEditors()[0];
+    if (someEditor) {
+      const controller = someEditor.getContribution("editor.contrib.inlineDiffController");
+      if (!controller || typeof controller.setShowPartialAcceptRejectWidgets !== "function") {
+        throw new Error("Cursor's inline diff code changed; the review can't hide the Keep / Undo buttons.");
+      }
+    }
+    for (const editor of codeEditors.listCodeEditors()) hideButtons(editor);
+    state.isReviewWindow = true;
+    if (!state.reviewEditorListener) state.reviewEditorListener = codeEditors.onCodeEditorAdd(hideButtons);
+    return true;
   }));
 
   // Checks that the Cursor services and methods used above exist, so a Cursor update that

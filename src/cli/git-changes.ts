@@ -7,7 +7,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getCommandRunsFolder, makePrivateFolder } from "../shared/common";
-import { MAX_FILE_BYTES, Snapshot, readFileForSnapshot } from "./snapshots";
+import { MAX_FILE_BYTES, Snapshot, readFileForSnapshot } from "../shared/snapshots";
 
 const MAX_RUN_AGE_MS = 24 * 60 * 60 * 1000;
 

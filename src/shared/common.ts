@@ -19,7 +19,19 @@ export const PATCH_COMMANDS = {
   clear: "_agentDiff.clear",
   list: "_agentDiff.list",
   health: "_agentDiff.health",
+  /** Hides the Keep / Undo buttons in every editor of the window, for branch reviews. */
+  reviewMode: "_agentDiff.reviewMode",
+  /** The text from before of each diff this tool shows, to keep the snapshots up to date. */
+  originals: "_agentDiff.originals",
+  /** Closes the window without Cursor's "Close this window?" question (for End Review). */
+  closeWindow: "_agentDiff.closeWindow",
 } as const;
+
+/**
+ * Registered by the extension. The diff code calls it whenever diffs change (Keep, Undo, a new
+ * diff), so the extension saves the snapshots soon instead of at its next check.
+ */
+export const DIFFS_CHANGED_COMMAND = "agentDiff.diffsChanged";
 
 /** The renderer code's file name. The loader only loads files with this name. */
 export const RENDERER_FILE_NAME = "agent-diff-renderer.js";
@@ -105,7 +117,15 @@ export interface WindowInfo {
   problems: string[];
 }
 
-export type RequestType = "status" | "list" | "show" | "clear";
+export type RequestType =
+  | "status"
+  | "list"
+  | "show"
+  | "clear"
+  /** Open a folder in a new Cursor window (for branch reviews). */
+  | "openFolder"
+  /** Close this window without asking (when a branch review is ended from the CLI). */
+  | "closeWindow";
 
 export interface WindowRequest {
   id: string;
@@ -113,7 +133,7 @@ export interface WindowRequest {
   createdAt: number;
   /** After this the CLI has given up, so the window skips the request. */
   expiresAt: number;
-  /** For "show" (required) and "clear" (only this file when given). */
+  /** For "show" (required), "clear" (only this file when given) and "openFolder" (required). */
   path?: string;
   /** For "show": text of the file before the agent edited it. `null` means the file did not exist. */
   original?: string | null;
@@ -136,6 +156,15 @@ export interface DiffInfo {
   diffId: string;
   /** `true` for diffs this tool made, `false` for Cursor's own agent diffs. */
   isOurs: boolean;
+  /** `true` for diffs of a branch review. */
+  isReview?: boolean;
+}
+
+/** A diff this tool shows for an agent, with its current text from before. */
+export interface DiffOriginal {
+  path: string;
+  /** Lines joined with "\n". */
+  original: string;
 }
 
 export interface WindowStatus {

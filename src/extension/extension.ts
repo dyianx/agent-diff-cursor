@@ -3,11 +3,15 @@
 // cannot read files, so this extension then takes the CLI's requests from files in the private
 // data folder, passes them to the diff code's commands, and writes the answers back as files.
 // See the folder layout in common.ts.
+//
+// It also brings back the agent diffs a reload or restart lost (saved-diffs.ts), and, in a
+// branch review window, shows the review (review.ts).
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import {
+  DIFFS_CHANGED_COMMAND,
   DiffInfo,
   HEARTBEAT_EVERY_MS,
   PATCH_COMMANDS,
@@ -27,6 +31,10 @@ import {
   makePrivateFolder,
   writeJsonFile,
 } from "../shared/common";
+import { Compare, findCompareForFolder } from "../shared/compares";
+import { findCursorApp, installPatch, readPatchState } from "../cli/patcher";
+import { closeReviewWindow, startReview } from "./review";
+import { SavedDiffs } from "./saved-diffs";
 
 /** Safety net for missed file events: fs.watch on Windows can merge or drop them. */
 const SCAN_EVERY_MS = 1_000;
@@ -36,9 +44,21 @@ const OLD_RESPONSE_MS = 60_000;
 let stopWindow: (() => void) | undefined;
 /** Why the diff code can't work in this window. Empty when all is well. */
 let problems: string[] = [];
+let log: vscode.OutputChannel;
+let savedDiffs: SavedDiffs | undefined;
+/** Set when this window is a branch review. */
+let review: Compare | undefined;
+
+/** One task at a time: the CLI's requests and the snapshot checks never run halfway through each other. */
+let turn: Promise<unknown> = Promise.resolve();
+function runInTurn<T>(task: () => Promise<T>): Promise<T> {
+  const result = turn.then(task);
+  turn = result.catch(() => {});
+  return result;
+}
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
-  const log = vscode.window.createOutputChannel("Agent Diff");
+  log = vscode.window.createOutputChannel("Agent Diff");
   context.subscriptions.push(log);
 
   const patchVersion = await getPatchVersion();
@@ -48,7 +68,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const reason = patchVersion === null
       ? "Cursor is not patched. This happens after every Cursor update."
       : `Cursor has patch version ${patchVersion}, but this extension needs version ${PATCH_VERSION}.`;
-    void vscode.window.showWarningMessage(`Agent Diff: ${reason} Close Cursor and run: agent-diff install`);
+    void offerToPatch(reason);
   } else {
     problems = await loadDiffCode(context);
     for (const problem of problems) log.appendLine(`Problem: ${problem}`);
@@ -56,11 +76,47 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void vscode.window.showWarningMessage(`Agent Diff can't show diffs in this Cursor version: ${problems.join("; ")}.`);
     }
   }
+  const isDiffCodeReady = patchVersion === PATCH_VERSION && problems.length === 0;
+
+  const folders = getOpenFolders();
+  review = folders.length === 1 ? findCompareForFolder(folders[0]) : undefined;
 
   const window = startTakingRequests(patchVersion, log);
   stopWindow = window.stop;
   context.subscriptions.push({ dispose: stop });
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(window.saveWindowFile));
+
+  savedDiffs = new SavedDiffs(window.windowId, runPatchCommand, runInTurn, log);
+  context.subscriptions.push(savedDiffs);
+  // The diff code calls this when diffs change.
+  context.subscriptions.push(vscode.commands.registerCommand(DIFFS_CHANGED_COMMAND, () => savedDiffs?.checkSoon()));
+  if (!isDiffCodeReady) return;
+  if (review) await startReview(review, context, runPatchCommand, log);
+  else await savedDiffs.start();
+}
+
+/**
+ * Cursor updates replace the patched file. Offer to patch it again from here, then to quit
+ * Cursor. (A window reload would load the patch too, but Cursor checks its files against the
+ * checksums it read at start, and would call itself corrupt until the next restart.)
+ */
+async function offerToPatch(reason: string): Promise<void> {
+  const answer = await vscode.window.showWarningMessage(`Agent Diff: ${reason}`, "Re-apply Patch");
+  if (answer !== "Re-apply Patch") return;
+  try {
+    const app = findCursorApp(vscode.env.appRoot);
+    // Another window may have patched it already.
+    const lines = readPatchState(app).patchVersion === PATCH_VERSION ? [] : installPatch(app);
+    for (const line of lines) log.appendLine(line);
+  } catch (error) {
+    void vscode.window.showErrorMessage(`Agent Diff could not patch Cursor: ${errorMessage(error)} Close Cursor and run: agent-diff install`);
+    return;
+  }
+  const quit = await vscode.window.showInformationMessage(
+    "Agent Diff: Cursor is patched. Quit Cursor and start it again to load it.",
+    "Quit Cursor",
+  );
+  if (quit === "Quit Cursor") await vscode.commands.executeCommand("workbench.action.quit");
 }
 
 export function deactivate(): void {
@@ -73,7 +129,7 @@ function stop(): void {
 }
 
 /** Make this window's folder, then answer requests until `stop` is called. */
-function startTakingRequests(patchVersion: number | null, log: vscode.OutputChannel): { stop: () => void; saveWindowFile: () => void } {
+function startTakingRequests(patchVersion: number | null, log: vscode.OutputChannel): { stop: () => void; saveWindowFile: () => void; windowId: string } {
   const windowId = crypto.randomUUID();
   const requestsFolder = getRequestsFolder(windowId);
   const responsesFolder = getResponsesFolder(windowId);
@@ -147,7 +203,7 @@ function startTakingRequests(patchVersion: number | null, log: vscode.OutputChan
     clearInterval(heartbeatTimer);
     fs.rmSync(getWindowFolder(windowId), { recursive: true, force: true });
   };
-  return { stop, saveWindowFile };
+  return { stop, saveWindowFile, windowId };
 }
 
 interface WaitingRequest {
@@ -192,7 +248,7 @@ async function answerRequest({ file, request }: WaitingRequest, responsesFolder:
 
   let response: WindowResponse;
   try {
-    response = { id: request.id, ok: true, result: await handleRequest(request) };
+    response = { id: request.id, ok: true, result: await runInTurn(() => handleRequest(request)) };
   } catch (error) {
     const message = errorMessage(error);
     log.appendLine(`${request.type} failed: ${message}`);
@@ -283,10 +339,24 @@ async function handleRequest(request: WindowRequest): Promise<unknown> {
       if (request.original !== null && typeof request.original !== "string") throw new Error("original must be text or null.");
       const uri = vscode.Uri.file(request.path);
       const result = await runPatchCommand<ShowResult>(PATCH_COMMANDS.show, uri, request.original);
+      if (result.changed) savedDiffs?.markShown(request.path);
       if (request.open && result.changed) {
         await vscode.window.showTextDocument(uri, { preview: true, preserveFocus: true });
       }
       return result;
+    }
+    case "openFolder": {
+      // Only branch review folders: the CLI uses this to open a review next to this window.
+      if (typeof request.path !== "string" || !findCompareForFolder(request.path)) throw new Error("Only branch review folders can be opened this way.");
+      await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(request.path), { forceNewWindow: true });
+      return { opened: true };
+    }
+    case "closeWindow": {
+      if (!review) throw new Error("Only a branch review window can be closed this way.");
+      const compare = review;
+      // After the answer is written, so the CLI hears back before this window goes.
+      setTimeout(() => void closeReviewWindow(compare, log), 300);
+      return { closing: true };
     }
     case "clear": {
       const uri = typeof request.path === "string" ? vscode.Uri.file(request.path) : undefined;

@@ -211,6 +211,11 @@ function runCursorCli(app: CursorApp, args: string[], action: string, extensions
   if (result.status !== 0) throw new Error(`${action} failed:\n${output}`);
 }
 
+/** Open a folder in a new Cursor window, starting Cursor when it is not running. */
+export function openFolderInCursor(app: CursorApp, folder: string): void {
+  runCursorCli(app, ["--new-window", folder], "Opening Cursor");
+}
+
 /** Install the bridge extension with Cursor's own command-line tool. */
 export function installExtension(app: CursorApp, extensionsFolder?: string): string[] {
   const vsixFile = path.join(__dirname, "agent-diff.vsix");
