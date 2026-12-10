@@ -10,7 +10,10 @@
 //
 // Two ways to hold the files:
 //   in place   each repository's own checkout switches to the branch. End Review switches it
-//              back. The review shows in the Cursor window that has the folder open.
+//              back. The review shows in the Cursor window that has the folder open. With
+//              "--worktree <name>" the same happens in one of the repository's own worktrees
+//              (made and kept if it doesn't exist), so its set-up (.env, installed packages)
+//              is reused; it is never deleted.
 //   worktree   each repository gets a git worktree (a separate copy) in the data folder:
 //                compares/<id>/<folder name>/            one repository
 //                compares/<id>/<folder name>/<repo>/     several repositories
@@ -46,7 +49,7 @@ export interface ReviewedRepo {
   name: string;
   /** The user's repository. */
   repo: string;
-  /** Where the review's files are: the repository itself (in place), or its worktree. */
+  /** Where the review's files are: the repository itself or a worktree of the user's (in place), or the review's copy. */
   folder: string;
   /** The names used in this repository, e.g. "feature-x" or "origin/feature-x", and "origin/main". */
   source: string;
@@ -221,10 +224,10 @@ export function switchBack(compare: Compare): string[] {
   const problems: string[] = [];
   for (const repo of compare.repos) {
     const before = repo.previousHead;
-    if (!before || !fs.existsSync(repo.repo)) continue;
-    const now = currentHead(repo.repo);
+    if (!before || !fs.existsSync(repo.folder)) continue;
+    const now = currentHead(repo.folder);
     if (now && now.isBranch === before.isBranch && now.name === before.name) continue;
-    const result = runGit(repo.repo, before.isBranch ? ["switch", before.name] : ["switch", "--detach", before.name]);
+    const result = runGit(repo.folder, before.isBranch ? ["switch", before.name] : ["switch", "--detach", before.name]);
     if (!result.ok) problems.push(`${repo.name}: could not switch back to ${before.name}: ${result.error.split("\n")[0]}`);
   }
   return problems;

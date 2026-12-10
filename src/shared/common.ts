@@ -21,7 +21,7 @@ export const PATCH_COMMANDS = {
   health: "_agentDiff.health",
   /** Hides the Keep / Undo buttons while the active editor shows a branch review file. */
   reviewActive: "_agentDiff.reviewActive",
-  /** Removes every branch review diff from the window. */
+  /** Removes every branch review diff from the window, or only the given diff IDs. */
   clearReview: "_agentDiff.clearReview",
   /** The text from before of each diff this tool shows, to keep the snapshots up to date. */
   originals: "_agentDiff.originals",

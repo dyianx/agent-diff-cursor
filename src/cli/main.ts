@@ -18,14 +18,16 @@ For agents:
   agent-diff list                      List the inline diffs in open Cursor windows
 
 Reviewing branches:
-  agent-diff compare --source <ref> [--destination <ref>] [--merged] [--worktree]
+  agent-diff compare --source <ref> [--destination <ref>] [--merged] [--worktree [<name>]]
       Review a branch like a pull request: each file it changes shows as inline diffs against
       where it split off from the destination (default: the main branch). A commit ID, a tag
       or HEAD on either side compares the two directly. --merged reviews the result of merging
       the source into the destination instead. Your checkout switches to what is reviewed
       (unless it already has it); End Review switches it back. --worktree reviews a separate
-      copy in a new window instead. Run in a folder of several repositories, it reviews every
-      one that has the branch.
+      copy in a new window instead, deleted when the review ends. --worktree <name> uses that
+      worktree of yours (folder name or path; made next to the repository and kept if there is
+      none), so its .env and installed packages are reused. Run in a folder of several
+      repositories, it reviews every one that has the branch.
   agent-diff compare --end [--force]
       End the open reviews: switch the branches back, or close and delete the copies. --force
       ends them even with uncommitted changes.
@@ -65,6 +67,7 @@ interface Options {
   force: boolean;
   worktree: boolean;
   merged: boolean;
+  worktreeName?: string;
   cursorFolder?: string;
   extensionsFolder?: string;
 }
@@ -90,7 +93,11 @@ function parseArguments(args: string[]): Options {
     else if (arg === "--destination") options.destination = takeValue();
     else if (arg === "--end") options.end = true;
     else if (arg === "--force") options.force = true;
-    else if (arg === "--worktree") options.worktree = true;
+    else if (arg === "--worktree") {
+      options.worktree = true;
+      // An optional name: the next word, unless it is another option.
+      if (args[i + 1] !== undefined && !args[i + 1].startsWith("-")) options.worktreeName = args[++i];
+    }
     else if (arg === "--merged") options.merged = true;
     else if (arg === "--scope") {
       const scope = takeValue();
@@ -380,7 +387,7 @@ async function main(): Promise<number> {
         return 0;
       }
       if (!options.source) throw new UsageError("compare needs --source <branch>, or --end.");
-      const compareOptions = { source: options.source, destination: options.destination, worktree: options.worktree, merged: options.merged };
+      const compareOptions = { source: options.source, destination: options.destination, worktree: options.worktree, worktreeName: options.worktreeName, merged: options.merged };
       for (const line of await startCompare(compareOptions, () => findCursorApp(options.cursorFolder))) console.log(line);
       return 0;
     }

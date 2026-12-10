@@ -221,6 +221,31 @@ window and deletes the copies; if you changed files in them, it asks first. If y
 window yourself, the copies stay until the next `compare`, which deletes them (unless you changed
 files in them).
 
+A fresh copy only has the files git tracks: no `.env`, no `node_modules`, no build output. It's
+fine for reading, but running the code there means setting it up first.
+
+**`--worktree <name>`: review in a worktree you keep.** To run the code without setting it up for
+each review, give the worktree a name:
+
+```powershell
+agent-diff compare --source feature --worktree review
+```
+
+- If the repository has a worktree with that folder name (`review`, or `myapp-review` for a
+  repository named `myapp`), or at that path, the review uses it. A worktree you already have
+  works the same way: `--worktree myapp-slot-2`.
+- If not, it makes one next to the repository (`../myapp-review`) and keeps it after the
+  review. Set it up once (copy `.env`, install the packages); later reviews with the same name
+  reuse it.
+- The review switches that worktree to the branch, just like an in-place review switches your
+  checkout: it stops with the `git stash` advice if the worktree has uncommitted changes, and End
+  Review switches it back. The worktree, and everything git ignores in it, stays.
+- It shows in the Cursor window that has the worktree open, or opens one.
+- Git puts a branch in one worktree at a time. If the branch is checked out in your main folder,
+  the worktree gets the same commit without the branch, and the command says so.
+- One repository at a time for now: in a folder of several repositories, review in place or with
+  `--worktree` without a name.
+
 ### Commands
 
 | Command | What it does |
@@ -230,7 +255,7 @@ files in them).
 | `clear [<file>...]` | Stop showing this tool's diffs and forget the snapshots. No file means all of them. |
 | `list` | List the inline diffs in each open Cursor window, marked "this tool", "review" or "Cursor". |
 | `status` | Show whether Cursor is patched, which windows are reachable, and the open branch reviews. |
-| `compare --source <ref> [--destination <ref>] [--merged] [--worktree]` | Review a branch as inline diffs, like a pull request, or one commit against another. `--merged` reviews the result of merging. In a folder of several repositories, reviews every one that has the branch. |
+| `compare --source <ref> [--destination <ref>] [--merged] [--worktree [<name>]]` | Review a branch as inline diffs, like a pull request, or one commit against another. `--merged` reviews the result of merging. `--worktree` reviews in a new copy; `--worktree <name>` in a worktree you keep. In a folder of several repositories, reviews every one that has the branch. |
 | `compare --end [--force]` | End the open branch reviews: switch the branches back, or close and delete the copies. |
 | `install`, `setup`, `uninstall` | See [Install](#install), [Configure](#configure) and [Uninstall](#uninstall). |
 
@@ -296,12 +321,13 @@ What it does not do:
 - It opens no network port and sends nothing over the network.
 - It writes nothing into your project's files, apart from the agent settings above when you
   choose a one-project setup. Review copies live in the data folder.
-- It does not change your branches, except for `compare` without `--worktree`: that switches
-  your checkout to the reviewed branch or commit (never with uncommitted changes), may make a
-  local branch for a remote one, and switches back when the review ends. A `--merged` review
-  adds one commit to the repository that is on no branch; git deletes it on its own some time
-  after the review ends. With `--worktree` it makes its copies
-  with `git worktree add`, which ending the review removes again.
+- It does not change your branches, except for `compare` without `--worktree`, or with
+  `--worktree <name>`: that switches your checkout (or that worktree) to the reviewed branch or
+  commit (never with uncommitted changes), may make a local branch for a remote one, and
+  switches back when the review ends. `--worktree <name>` may also make that worktree next to
+  your repository, and keeps it. A `--merged` review adds one commit to the repository that is
+  on no branch; git deletes it on its own some time after the review ends. With `--worktree`
+  it makes its copies with `git worktree add`, which ending the review removes again.
 
 Clean-up:
 
@@ -391,7 +417,7 @@ The data folder (snapshots and backups) stays. Delete it by hand if you don't ne
 - Patching Cursor's files is not supported by Cursor.
 - A branch review shows the branch's own changes. You can't comment on lines or post to GitHub
   or Bitbucket yet.
-- One branch review per Cursor window, and per repository unless you use `--worktree`.
+- One branch review per Cursor window, and per checkout or worktree.
 - See [TODO.md](TODO.md) for changes that don't show as diffs yet.
 
 ## Building from source

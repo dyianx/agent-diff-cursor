@@ -365,10 +365,10 @@ async function handleRequest(request: WindowRequest): Promise<unknown> {
       return result;
     }
     case "openFolder": {
-      // Only the copies of branch reviews: the CLI uses this to open a review next to this window.
-      const isReviewCopy = typeof request.path === "string" && listCompares().some(({ compare }) =>
-        compare?.mode === "worktree" && !compare.ended && isInside(request.path!, compare.root) && isInside(compare.root, request.path!));
-      if (!isReviewCopy) throw new Error("Only branch review folders can be opened this way.");
+      // Only the folder of an open branch review: the CLI uses this to open a review next to this window.
+      const isReviewFolder = typeof request.path === "string" && listCompares().some(({ compare }) =>
+        compare && !compare.ended && isInside(request.path!, compare.root) && isInside(compare.root, request.path!));
+      if (!isReviewFolder) throw new Error("Only branch review folders can be opened this way.");
       await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.file(request.path!), { forceNewWindow: true });
       return { opened: true };
     }

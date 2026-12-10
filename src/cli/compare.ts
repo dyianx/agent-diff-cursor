@@ -41,7 +41,10 @@ export class CompareError extends Error {}
 export interface CompareOptions {
   source: string;
   destination?: string;
+  /** Review in a new copy, deleted when the review ends. */
   worktree: boolean;
+  /** Review in this worktree of the repository instead: its folder name or path. Made if missing, never deleted. */
+  worktreeName?: string;
   /** Review the result of merging the source into the destination. */
   merged: boolean;
 }
@@ -52,7 +55,7 @@ const PREVIEW_AUTHOR = ["-c", "user.name=agent-diff", "-c", "user.email=agent-di
 const SUBJECT_LENGTH = 50;
 
 /** A repository that has the branch, with everything worked out but not yet switched or copied. */
-type PlannedRepo = Omit<ReviewedRepo, "folder" | "previousHead">;
+type PlannedRepo = Omit<ReviewedRepo, "previousHead">;
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -77,7 +80,17 @@ function findRepositories(folder: string): { root: string; repos: string[] } {
     }
   };
   search(root, 1);
-  return { root, repos };
+  // A worktree of a repository found here (say api-review, made by --worktree review) is the
+  // same repository: keep one folder each, the main checkout (its .git is a folder) first.
+  const byRepository = new Map<string, string>();
+  for (const repo of repos) {
+    const commonFolder = gitText(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    const key = commonFolder ? toComparablePath(path.resolve(commonFolder)) : toComparablePath(repo);
+    const kept = byRepository.get(key);
+    const isMain = (folder: string) => fs.statSync(path.join(folder, ".git"), { throwIfNoEntry: false })?.isDirectory() ?? false;
+    if (!kept || (!isMain(kept) && isMain(repo))) byRepository.set(key, repo);
+  }
+  return { root, repos: repos.filter((repo) => [...byRepository.values()].includes(repo)) };
 }
 
 /** The ref to use for a name in this repository: the name itself, or the same branch on origin. */
@@ -133,6 +146,39 @@ function makeMergePreview(repo: string, name: string, destination: { ref: string
   const commit = gitText(repo, [...PREVIEW_AUTHOR, "commit-tree", tree, "-p", destination.commit, "-p", source.commit, "-m", message]);
   if (!commit) throw new CompareError(`${name}: git could not make the merge preview commit.`);
   return { commit, conflicts };
+}
+
+/** The repository's worktrees, the main one first. */
+function listWorktreeFolders(repo: string): string[] {
+  const output = gitText(repo, ["worktree", "list", "--porcelain"]) ?? "";
+  return output.split("\n").filter((line) => line.startsWith("worktree ")).map((line) => path.resolve(line.slice("worktree ".length)));
+}
+
+/**
+ * The worktree "--worktree <name>" names: by path, or by folder name, either the whole name
+ * ("kraken-slot-2") or what follows the repository's name ("slot-2" for kraken-slot-2). When
+ * there is none, it is made next to the main one as <repo>-<name>, at the commit checked out
+ * there, and kept after the review.
+ */
+function findOrMakeWorktree(repo: string, name: string, notes: string[]): string {
+  const folders = listWorktreeFolders(repo);
+  const main = folders[0] ?? repo;
+  const fullName = `${path.basename(main)}-${name}`;
+  const sameName = (a: string, b: string) => (process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b);
+  const wantedPath = path.isAbsolute(name) || /[\\/]/.test(name) ? path.resolve(name) : undefined;
+  const found = folders.find((folder) => wantedPath
+    ? toComparablePath(folder) === toComparablePath(wantedPath)
+    : sameName(path.basename(folder), name) || sameName(path.basename(folder), fullName));
+  if (found) return found;
+
+  const folder = wantedPath ?? path.join(path.dirname(main), fullName);
+  if (fs.existsSync(folder) && fs.readdirSync(folder).length > 0) {
+    throw new CompareError(`${folder} is not a worktree of this repository, and is not empty. Pick another name, or one of: ${folders.map((existing) => path.basename(existing)).join(", ")}.`);
+  }
+  const made = runGit(repo, ["worktree", "add", "--detach", "--quiet", folder, "HEAD"]);
+  if (!made.ok) throw new CompareError(`Could not make the worktree ${folder}: ${made.error}`);
+  notes.push(`Made the worktree ${folder}. It stays after the review: set it up once (.env, install), and later reviews with --worktree ${name} reuse it.`);
+  return folder;
 }
 
 function listChangedFiles(repo: string, fromCommit: string, toCommit: string): ComparedFile[] {
@@ -213,6 +259,7 @@ function planRepos(root: string, repos: string[], options: CompareOptions, notes
     planned.push({
       name,
       repo,
+      folder: repo,
       source: source.ref,
       destination: destination.ref,
       sourceLabel,
@@ -244,20 +291,21 @@ function planSwitch(repo: string, ref: string): { args: string[]; note?: string 
 }
 
 function stashAdvice(dirty: { repo: PlannedRepo; files: string[] }[], options: CompareOptions): string {
-  const command = `agent-diff compare --source ${options.source}${options.destination ? ` --destination ${options.destination}` : ""}${options.merged ? " --merged" : ""}`;
+  const base = `agent-diff compare --source ${options.source}${options.destination ? ` --destination ${options.destination}` : ""}${options.merged ? " --merged" : ""}`;
+  const command = options.worktreeName === undefined ? base : `${base} --worktree ${options.worktreeName}`;
   return [
     "These repositories have changes that are not committed, so their checkout can't be switched:",
     ...dirty.map(({ repo, files }) => `  ${repo.name}: ${files.slice(0, 5).join(", ")}${files.length > 5 ? ", ..." : ""}`),
     "",
     "Put the changes aside with git stash, then run the same compare again:",
-    ...dirty.map(({ repo }) => `  git -C "${repo.repo}" stash push -m "before reviewing ${options.source}"`),
+    ...dirty.map(({ repo }) => `  git -C "${repo.folder}" stash push -m "before reviewing ${options.source}"`),
     `  ${command}`,
     "",
     "When the review is over (End Review switches each repository back), get them back with:",
-    ...dirty.map(({ repo }) => `  git -C "${repo.repo}" stash pop`),
+    ...dirty.map(({ repo }) => `  git -C "${repo.folder}" stash pop`),
     "",
     "Or review in a separate copy, which leaves your checkout as it is:",
-    `  ${command} --worktree`,
+    `  ${base} --worktree`,
   ].join("\n");
 }
 
@@ -266,39 +314,45 @@ function stashAdvice(dirty: { repo: PlannedRepo; files: string[] }[], options: C
  * it is, uncommitted changes and all. On a failure, switch back the ones already done and stop.
  */
 function switchInPlace(planned: PlannedRepo[], options: CompareOptions, notes: string[]): ReviewedRepo[] {
-  const needsSwitch = (plan: PlannedRepo) => gitText(plan.repo, ["rev-parse", "HEAD"]) !== plan.checkoutCommit;
+  const needsSwitch = (plan: PlannedRepo) => gitText(plan.folder, ["rev-parse", "HEAD"]) !== plan.checkoutCommit;
   const toSwitch = new Set(planned.filter(needsSwitch));
-  const dirty = [...toSwitch].map((repo) => ({ repo, files: listUncommitted(repo.repo) })).filter(({ files }) => files.length > 0);
+  const dirty = [...toSwitch].map((repo) => ({ repo, files: listUncommitted(repo.folder) })).filter(({ files }) => files.length > 0);
   if (dirty.length > 0) throw new CompareError(stashAdvice(dirty, options));
 
   const done: ReviewedRepo[] = [];
   for (const plan of planned) {
     if (!toSwitch.has(plan)) {
-      done.push({ ...plan, folder: plan.repo });
+      done.push({ ...plan });
       continue;
     }
-    const previousHead = currentHead(plan.repo);
+    const previousHead = currentHead(plan.folder);
     // The merge preview is on no branch, so it is checked out by its ID.
-    const { args, note } = plan.comparison === "merged" ? { args: ["switch", "--detach", plan.checkoutCommit], note: undefined } : planSwitch(plan.repo, plan.source);
-    const result = runGit(plan.repo, args);
+    let { args, note } = plan.comparison === "merged" ? { args: ["switch", "--detach", plan.checkoutCommit], note: undefined as string | undefined } : planSwitch(plan.folder, plan.source);
+    let result = runGit(plan.folder, args);
+    // Git puts a branch in one worktree at a time. Elsewhere, its commit is checked out without it.
+    if (!result.ok && !args.includes("--detach") && /already (checked out|used by worktree)/i.test(result.error)) {
+      args = ["switch", "--detach", plan.checkoutCommit];
+      note = `${plan.source} is checked out in another worktree, so this one has its commit without the branch`;
+      result = runGit(plan.folder, args);
+    }
     if (!result.ok) {
       const problems = switchBack({ mode: "in-place", repos: done } as Compare);
       throw new CompareError([
         `Could not switch ${plan.name} to ${plan.source}: ${result.error}`,
         ...(done.length > 0 ? [`Switched ${done.map((repo) => repo.name).join(", ")} back.`] : []),
         ...problems,
-        `If untracked files are in the way, put them aside with: git -C "${plan.repo}" stash push --include-untracked`,
+        `If untracked files are in the way, put them aside with: git -C "${plan.folder}" stash push --include-untracked`,
         `Or review in a separate copy with --worktree.`,
       ].join("\n"));
     }
     if (note) notes.push(`${plan.name}: ${note}.`);
     // A local branch can be ahead of or behind origin's; the review shows what is checked out.
-    const checkedOut = gitText(plan.repo, ["rev-parse", "HEAD"]) ?? plan.checkoutCommit;
+    const checkedOut = gitText(plan.folder, ["rev-parse", "HEAD"]) ?? plan.checkoutCommit;
     if (checkedOut === plan.checkoutCommit) {
-      done.push({ ...plan, folder: plan.repo, previousHead });
+      done.push({ ...plan, previousHead });
     } else {
       const files = listChangedFiles(plan.repo, plan.baseCommit, checkedOut);
-      done.push({ ...plan, sourceCommit: checkedOut, checkoutCommit: checkedOut, files, folder: plan.repo, previousHead });
+      done.push({ ...plan, sourceCommit: checkedOut, checkoutCommit: checkedOut, files, previousHead });
     }
   }
   return done;
@@ -352,16 +406,27 @@ export async function startCompare(options: CompareOptions, cursorApp: () => Cur
   const notes: string[] = [];
   const { root, repos: found } = findRepositories(process.cwd());
   if (found.length === 0) throw new CompareError(`No git repository in ${root}.`);
+  const useCopy = options.worktree && options.worktreeName === undefined;
+  if (options.worktreeName !== undefined && found.length > 1) {
+    throw new CompareError([
+      `--worktree ${options.worktreeName} works in one repository for now, and ${root} has ${found.length}.`,
+      "Run it inside one of them, or review them all in place (no --worktree) or in new copies (--worktree without a name).",
+    ].join("\n"));
+  }
   const planned = planRepos(root, found, options, notes);
   if (planned.length === 0) {
     const missing = notes.length > 0 ? notes : [`No branch or commit named "${options.source}".`];
     throw new CompareError([...missing, `Nothing to review. If the branch is only on the server, run "git fetch" first.`].join("\n"));
   }
 
-  if (!options.worktree) {
+  if (options.worktreeName !== undefined) {
+    for (const plan of planned) plan.folder = findOrMakeWorktree(plan.repo, options.worktreeName, notes);
+  }
+
+  if (!useCopy) {
     const busy = listCompares().map(({ compare }) => compare)
       .filter((compare): compare is Compare => Boolean(compare) && !compare!.ended && compare!.mode === "in-place")
-      .find((compare) => compare.repos.some((repo) => planned.some((plan) => toComparablePath(plan.repo) === toComparablePath(repo.repo))));
+      .find((compare) => compare.repos.some((repo) => planned.some((plan) => toComparablePath(plan.folder) === toComparablePath(repo.folder))));
     if (busy) {
       throw new CompareError(`${busy.repos.map((repo) => repo.name).join(", ")} is already in the review of ${busy.source}. End it first (agent-diff compare --end), or add --worktree.`);
     }
@@ -369,18 +434,21 @@ export async function startCompare(options: CompareOptions, cursorApp: () => Cur
 
   const id = crypto.randomBytes(4).toString("hex");
   let compare: Compare;
-  if (options.worktree) {
+  if (useCopy) {
     const { reviewRoot, repos } = makeWorktrees(id, root, planned);
     compare = { id, mode: "worktree", root: reviewRoot, source: options.source, destination: options.destination, repos, viewed: [], createdAt: Date.now() };
   } else {
     const repos = switchInPlace(planned, options, notes);
     makePrivateFolder(getCompareFolder(id));
-    compare = { id, mode: "in-place", root, source: options.source, destination: options.destination, repos, viewed: [], createdAt: Date.now() };
+    // In a named worktree, the review's folder is that worktree (one repository only).
+    const reviewRoot = options.worktreeName !== undefined ? repos[0].folder : root;
+    compare = { id, mode: "in-place", root: reviewRoot, source: options.source, destination: options.destination, repos, viewed: [], createdAt: Date.now() };
   }
   saveCompare(compare);
 
   const total = compare.repos.reduce((sum, repo) => sum + repo.files.length, 0);
-  lines.push(`Review of ${options.source}${compare.mode === "worktree" ? " in a separate copy" : ""}: ${plural(total, "file")} in ${compare.repos.length} ${compare.repos.length === 1 ? "repository" : "repositories"}.`);
+  const where = compare.mode === "worktree" ? " in a separate copy" : options.worktreeName !== undefined ? ` in the worktree ${compare.root}` : "";
+  lines.push(`Review of ${options.source}${where}: ${plural(total, "file")} in ${compare.repos.length} ${compare.repos.length === 1 ? "repository" : "repositories"}.`);
   for (const repo of compare.repos) {
     const counts = (["changed", "added", "deleted"] as const)
       .map((kind) => [kind, repo.files.filter((file) => file.kind === kind).length] as const)
@@ -404,21 +472,29 @@ export async function startCompare(options: CompareOptions, cursorApp: () => Cur
   return lines;
 }
 
-/** In place: tell the window that has the folder open. Worktree: open the copy in a new window. */
+/**
+ * Show the review in the Cursor window that has its folder open. When none has (a copy, a named
+ * worktree, or a closed window), ask any open window to open the folder in a new one: the
+ * extension there finds the review and shows it.
+ */
 async function showReview(compare: Compare, root: string, cursorApp: () => CursorApp): Promise<string> {
   const windows = listWindows();
-  // An in-place review shows in the window that has the folder open. A copy opens in a new
-  // window, which any open window can do.
-  const anyWindow = windows.find((candidate) => candidate.folders.length > 0) ?? windows[0];
-  const window = findWindowForFile(root, windows) ?? (compare.mode === "worktree" ? anyWindow : undefined);
   const problems: string[] = [];
-  if (window) {
-    try {
-      if (compare.mode === "in-place") {
-        await callWindow(window, "startReview", { path: getCompareFolder(compare.id) });
-        return `It shows in the Cursor window that has ${window.folders.join(", ")} open.`;
+  if (compare.mode === "in-place") {
+    const showing = findWindowForFile(compare.root, windows);
+    if (showing) {
+      try {
+        await callWindow(showing, "startReview", { path: getCompareFolder(compare.id) });
+        return `It shows in the Cursor window that has ${showing.folders.join(", ")} open.`;
+      } catch (error) {
+        problems.push(`the Cursor window said: ${error instanceof Error ? error.message : error}`);
       }
-      await callWindow(window, "openFolder", { path: compare.root });
+    }
+  }
+  const opener = findWindowForFile(root, windows) ?? windows.find((candidate) => candidate.folders.length > 0) ?? windows[0];
+  if (opener) {
+    try {
+      await callWindow(opener, "openFolder", { path: compare.root });
       return `Opened it in a new Cursor window: ${compare.root}`;
     } catch (error) {
       problems.push(`the open Cursor window said: ${error instanceof Error ? error.message : error}`);

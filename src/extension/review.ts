@@ -131,7 +131,8 @@ export class Review {
     register("agentDiff.openReviewFile", (node: ReviewNode) => (node?.file ? this.openFile(node) : Promise.resolve()));
     register("agentDiff.endReview", () => this.end());
 
-    if (isNew || (this.compare.mode === "worktree" && vscode.window.visibleTextEditors.length === 0)) {
+    // Also in a window just opened for the review, which has no file open yet.
+    if (isNew || vscode.window.visibleTextEditors.length === 0) {
       void vscode.commands.executeCommand(`${VIEW_ID}.focus`);
       const first = this.files.find((node) => node.file!.kind !== "deleted") ?? this.files[0];
       if (first) await this.openFile(first);
@@ -239,7 +240,9 @@ export class Review {
       before = text.content;
     }
     try {
-      await this.callDiffCode<ShowResult>(PATCH_COMMANDS.show, uri, before, { review: true });
+      const shown = await this.callDiffCode<ShowResult>(PATCH_COMMANDS.show, uri, before, { review: true });
+      // The review ended while this diff was being added: take it away again.
+      if (this.isStopped && shown?.diffId) await this.callDiffCode(PATCH_COMMANDS.clearReview, [shown.diffId]);
     } catch (error) {
       this.shownFiles.delete(key);
       this.log.appendLine(`Could not show ${key}: ${error instanceof Error ? error.message : error}`);

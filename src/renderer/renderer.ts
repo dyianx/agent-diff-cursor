@@ -383,16 +383,17 @@ export function activate({ createDecorator, commandsRegistry, instantiationServi
     document.body.classList.toggle(REVIEW_ACTIVE_CLASS, Boolean(isActive));
   }));
 
-  // Ending a review: remove its diffs without changing any text.
-  disposables.push(commandsRegistry.registerCommand("_agentDiff.clearReview", () => {
+  // Ending a review: remove its diffs without changing any text. With diffIds, only those.
+  disposables.push(commandsRegistry.registerCommand("_agentDiff.clearReview", (_accessor: any, diffIds?: string[]) => {
     const inlineDiffs = getService("inlineDiffs");
     let clearedCount = 0;
     for (const diff of inlineDiffs.diffInfos) {
       if (!reviewDiffs.has(diff.diffId)) continue;
+      if (Array.isArray(diffIds) && !diffIds.includes(diff.diffId)) continue;
       inlineDiffs.remove(diff.diffId, { shouldStorePrevState: false });
       clearedCount++;
     }
-    document.body.classList.remove(REVIEW_ACTIVE_CLASS);
+    if (!Array.isArray(diffIds)) document.body.classList.remove(REVIEW_ACTIVE_CLASS);
     return { cleared: clearedCount };
   }));
 
