@@ -8,6 +8,12 @@ that can run a command.
 It uses Cursor's own inline diff code, so the buttons, keyboard shortcuts (Ctrl+N, Ctrl+Shift+Y,
 Ctrl+Enter), Ctrl+Z and "Review next file" all work as they do for Cursor's agent.
 
+Cursor puts the file's buttons and arrows in a bar above the editor. To have them in a bar that
+floats at the bottom middle of the editor instead, open Cursor Settings and set **Review Control
+Location** to **Island**. The colours of the added and removed lines come from your colour theme
+(`diffEditor.insertedLineBackground` and `diffEditor.removedLineBackground`), as for Cursor's own
+agent; `workbench.colorCustomizations` in your settings can change them.
+
 ![An agent's edit to cart.ts shown in Cursor: removed lines in red, added lines in green, Undo and Keep buttons on a hunk, Undo File and Keep File at the top, and the Agent Changes panel listing the three files the agent changed or created](docs/agent-changes.png)
 
 It can also show a whole branch as inline diffs, to review it like a pull request
@@ -199,8 +205,8 @@ branch. Needs git 2.38 or newer.
 **Moving around.** Cursor's own controls stay:
 
 - the arrows and "1 of 3" on each change, to go to the next and previous change in the file;
-- the file bar above the editor, with "‹ 2 of 5 Files ›" to go to the next and previous changed
-  file, and **Review next file** at the bottom.
+- the file bar above the editor (or at the bottom, with Review Control Location set to Island),
+  with "‹ 2 of 5 Files ›" to go to the next and previous changed file, and **Review next file**.
 
 What's gone is **Keep** and **Undo**, on the changes, in the file bar (**Keep File**, **Undo
 File**, **Keep all changes**) and in the bottom bar. Their shortcuts do nothing on review diffs:
