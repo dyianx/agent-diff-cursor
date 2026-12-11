@@ -65,18 +65,78 @@ export function listWindows(): WindowInfo[] {
   return windows.sort((a, b) => b.startedAt - a.startedAt);
 }
 
-/** The window whose open folder contains the file. The deepest folder wins. */
-export function findWindowForFile(filePath: string, windows: WindowInfo[]): WindowInfo | undefined {
+/**
+ * The path with drive letters made by subst, links and junctions followed to where the file
+ * really is. A path that doesn't exist (a deleted file) gets its nearest existing folder's real
+ * path, with the rest added back.
+ */
+export function toRealPath(filePath: string): string {
+  const fullPath = path.resolve(filePath);
+  const missingParts: string[] = [];
+  let current = fullPath;
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(current), ...missingParts);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return fullPath;
+      missingParts.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function isPathInside(file: string, folder: string): boolean {
+  return file === folder || file.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep);
+}
+
+interface WindowMatch {
+  window: WindowInfo;
+  /** The window's open folder that holds the file, as the window names it. */
+  folder: string;
+  /** The file's path inside that folder, as the window names it. */
+  pathInWindow: string;
+}
+
+/**
+ * The window whose open folder holds the file. The deepest folder wins. A folder the window
+ * opened through a subst drive letter, a link or a junction holds the files under its real
+ * path too.
+ */
+function findWindowMatch(filePath: string, windows: WindowInfo[]): WindowMatch | undefined {
   const file = toComparablePath(filePath);
-  let best: { window: WindowInfo; length: number } | undefined;
+  let realFile: string | undefined;
+  let best: (WindowMatch & { length: number }) | undefined;
   for (const window of windows) {
     for (const folder of window.folders) {
       const comparableFolder = toComparablePath(folder);
-      const isInside = file === comparableFolder || file.startsWith(comparableFolder.endsWith(path.sep) ? comparableFolder : comparableFolder + path.sep);
-      if (isInside && (!best || comparableFolder.length > best.length)) best = { window, length: comparableFolder.length };
+      let match: WindowMatch | undefined;
+      if (isPathInside(file, comparableFolder)) {
+        match = { window, folder, pathInWindow: filePath };
+      } else {
+        realFile ??= toRealPath(filePath);
+        const realFolder = toRealPath(folder);
+        if (isPathInside(toComparablePath(realFile), toComparablePath(realFolder))) {
+          match = { window, folder, pathInWindow: path.join(folder, path.relative(realFolder, realFile)) };
+        }
+      }
+      if (match && (!best || comparableFolder.length > best.length)) best = { ...match, length: comparableFolder.length };
     }
   }
-  return best?.window;
+  return best;
+}
+
+/** The window whose open folder holds the file. The deepest folder wins. */
+export function findWindowForFile(filePath: string, windows: WindowInfo[]): WindowInfo | undefined {
+  return findWindowMatch(filePath, windows)?.window;
+}
+
+/**
+ * The file's path as the window that holds it names it, so its snapshot, its diff and the
+ * window's editor all use one path. The same path when no window holds it.
+ */
+export function toWindowPath(filePath: string, windows: WindowInfo[]): string {
+  return findWindowMatch(filePath, windows)?.pathInWindow ?? filePath;
 }
 
 /** `force`, for "endReview" and "closeWindow": go on even when files have unsaved typing, which is thrown away. */

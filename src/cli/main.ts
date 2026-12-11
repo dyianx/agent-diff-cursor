@@ -7,7 +7,7 @@ import { describeReviews, endCompares, removeLeftoverReviews, startCompare } fro
 import { findFilesChangedByCommand, rememberFilesBeforeCommand } from "./git-changes";
 import { findCursorApp, findCursorWarnings, installExtension, installPatch, readPatchState, uninstallExtension, uninstallPatch } from "./patcher";
 import { deleteAllSnapshots, deleteOldSnapshots, deleteSnapshot, readFileForSnapshot, readSnapshot, saveSnapshot } from "../shared/snapshots";
-import { callWindow, findWindowForFile, listWindows } from "./windows";
+import { callWindow, findWindowForFile, listWindows, toWindowPath } from "./windows";
 import { commandHelp, findCommandHelp, mainHelp } from "./help";
 
 interface Options {
@@ -193,9 +193,10 @@ async function handleCommandRun(command: string, input: any, open: boolean): Pro
     if (problem) say(problem);
     return;
   }
-  const originals = findFilesChangedByCommand(runKey);
-  if (originals.length === 0) return;
   const windows = listWindows();
+  const originals = findFilesChangedByCommand(runKey)
+    .map((original) => ({ ...original, path: toWindowPath(toFullPath(original.path), windows) }));
+  if (originals.length === 0) return;
   for (const original of originals) {
     // Same rule as "snapshot": while an earlier change still waits for review, keep its snapshot.
     if (readSnapshot(original.path) && (await isEarlierChangeStillPending(original.path, windows))) {
@@ -204,7 +205,7 @@ async function handleCommandRun(command: string, input: any, open: boolean): Pro
     }
     saveSnapshot(original);
   }
-  await showChanges(originals.map((original) => toFullPath(original.path)), open);
+  await showChanges(originals.map((original) => original.path), open);
 }
 
 async function clearDiffs(files: string[]): Promise<void> {
@@ -344,6 +345,10 @@ async function main(): Promise<number> {
     if (options.files.length === 0) return 0;
   }
   if (needsFiles && options.files.length === 0) throw new UsageError(`${command} needs at least one file.`);
+  if (options.files.length > 0) {
+    const windows = listWindows();
+    options.files = options.files.map((file) => toWindowPath(file, windows));
+  }
 
   switch (command) {
     case "snapshot":
