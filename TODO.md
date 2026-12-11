@@ -17,8 +17,6 @@ The goal: every change an agent makes shows in Cursor as a diff you can keep or 
 
 ## Smaller issues
 
-- Retake docs/review.png and docs/agent-changes.png: the panels now show files in folders, not
-  by their whole path.
 - A diff brought back by Ctrl+Z is labelled as Cursor's own, not as agent-diff's. Its new ID is
   probably not in the extension's list of our diffs.
 - Running a test copy of Cursor registers it as the program that opens `cursor://` links, and

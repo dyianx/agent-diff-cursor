@@ -14,7 +14,7 @@ Location** to **Island**. The colours of the added and removed lines come from y
 (`diffEditor.insertedLineBackground` and `diffEditor.removedLineBackground`), as for Cursor's own
 agent; `workbench.colorCustomizations` in your settings can change them.
 
-![An agent's edit to cart.ts shown in Cursor: removed lines in red, added lines in green, Undo and Keep buttons on a hunk, Undo File and Keep File at the top, and the Agent Changes panel listing the three files the agent changed or created](docs/agent-changes.png)
+![An agent's edit to cart.ts shown in Cursor: removed lines in red, added lines in green, Undo and Keep buttons on a hunk, Undo File and Keep File at the top, and the Agent Changes panel listing the three files the agent changed or created, in their folders](docs/agent-changes.png)
 
 It can also show a whole branch as inline diffs, to review it like a pull request
 ([Reviewing a branch](#reviewing-a-branch)).
@@ -177,7 +177,7 @@ from the main branch (`git merge-base`). Changes made on the main branch since t
    empty page with all their lines in red. A renamed file is compared with its old name, so only
    what changed besides the move shows.
 
-![A review of the branch feature/discounts against dev in two repositories, shop-api and shop-web: the Review panel groups the files by repository and folder, an icon for changed, added, deleted or renamed, and cart.ts shows its changes as inline diffs without Keep or Undo](docs/review.png)
+![A review of the branch feature/discounts against dev in two repositories, shop-api and shop-web: the Review panel groups the files by repository and folder, an icon for changed, added or deleted, and cart.ts shows its changes as inline diffs without Keep or Undo](docs/review.png)
 
 `--destination <branch>` compares with another branch instead of the main branch (`origin/HEAD`,
 then `main` or `master`). A remote branch such as `origin/feature` works too; with no local
