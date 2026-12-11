@@ -480,5 +480,7 @@ npm link
 Set the new version in `package.json`, `extension/package.json` and `package-lock.json`, commit,
 and push a tag named after it (`v0.8.0`). The
 [publish workflow](.github/workflows/publish.yml) checks that the tag matches `package.json`,
-builds, and publishes to npm. npm trusts that workflow directly (a "trusted publisher" in the
-package's npm settings), so no npm token is needed.
+builds, and stages the version on npm. It goes live once you approve it, with 2FA, under
+**Staged Packages** on npmjs.com or with `npm stage approve <stage-id>` (`npm stage reject`
+drops it). npm trusts the workflow directly (a "trusted publisher" in the package's npm
+settings), so no npm token is needed, and the workflow cannot approve on its own.

@@ -1,7 +1,8 @@
-# Publishes the package to npm when a version tag (v1.2.3) is pushed.
-# npm trusts this workflow directly (trusted publishing), so no npm token is stored anywhere,
-# and the package page shows that it was built here.
-name: Publish to npm
+# Stages a new version on npm when a version tag (v1.2.3) is pushed. It goes live only once the
+# owner approves it on npmjs.com (Staged Packages) or with "npm stage approve", with 2FA; this
+# workflow cannot approve. npm trusts this workflow directly (trusted publishing), so no npm
+# token is stored anywhere, and the package page shows that it was built here.
+name: Stage on npm
 
 on:
   push:
@@ -23,9 +24,12 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          # Trusted publishing needs npm 11.5.1 or newer, which Node 24 has.
           node-version: 24
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      # Staged publishing needs npm 11.15.0 or newer; the npm that comes with Node may be older.
+      - run: npm install --global npm@11
 
       - name: Check that the tag matches the version in package.json
         run: |
@@ -37,5 +41,5 @@ jobs:
 
       - run: npm ci
 
-      # prepublishOnly runs the full build (type check, CLI, extension, renderer, .vsix) first.
-      - run: npm publish
+      # prepublishOnly runs the full build first: type check, CLI, extension, renderer and the .vsix.
+      - run: npm stage publish
