@@ -4,8 +4,17 @@
   "description": "Show edits made by any coding agent as Cursor's inline Keep/Undo diffs.",
   "keywords": [
     "cursor",
+    "cursor-extension",
+    "grok",
+    "grok-build",
     "diff",
+    "inline-diff",
+    "code-review",
     "agent",
+    "ai",
+    "ai-agent",
+    "coding-agent",
+    "claude",
     "claude-code",
     "opencode",
     "hooks"
