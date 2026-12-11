@@ -5,6 +5,8 @@ same **Undo** / **Keep** buttons on each hunk, and the same **Undo File** / **Ke
 Cursor shows for its own agent. The agent can be OpenCode, Claude Code, a script, or anything
 that can run a command.
 
+![OpenCode, run in Cursor's terminal, adds discount codes to a small shop: its edits appear in cart.ts as red and green hunks with Undo and Keep buttons, and the new discounts.ts shows up in the Agent Changes panel. One hunk is undone, the others are kept, then Review Next File opens discounts.ts and Keep File keeps it.](docs/demo.gif)
+
 It uses Cursor's own inline diff code, so the buttons, keyboard shortcuts (Ctrl+N, Ctrl+Shift+Y,
 Ctrl+Enter), Ctrl+Z and "Review next file" all work as they do for Cursor's agent.
 
